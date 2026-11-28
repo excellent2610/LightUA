@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 import re
 import uuid
 from contextlib import suppress
@@ -111,6 +112,7 @@ class LightStateScheduler:
         users = await self._db.get_users_with_notifications()
         if not users:
             await self._drain_schedule_change_outbox()
+            await self._drain_notify_test_outbox()
             return
 
         profiles: dict[tuple[str, int, int], list[User]] = {}
@@ -127,6 +129,7 @@ class LightStateScheduler:
             if isinstance(result, BaseException):
                 logger.error("Schedule profile check failed", exc_info=(type(result), result, result.__traceback__))
         await self._drain_schedule_change_outbox()
+        await self._drain_notify_test_outbox()
 
     async def _check_profile(
         self,
@@ -292,11 +295,16 @@ class LightStateScheduler:
                 text = self._format_schedule_update(delivery.queue, delivery.subqueue, curr_intervals)
                 await self._bot.send_message(chat_id=delivery.recipient_id, text=text)
             except Exception as exc:
-                delay = min(3600, 30 * (2 ** min(delivery.attempt_count - 1, 7)))
+                status = _notification_failure_status(exc)
+                delay = _telegram_retry_seconds(exc, delivery.attempt_count)
+                if status == "unknown":
+                    storage_error = f"unknown:{type(exc).__name__}"
+                else:
+                    storage_error = f"{_telegram_error_storage(exc)}: {exc}"
                 try:
                     await self._db.finish_schedule_change_delivery(
                             delivery.event_id,
-                            error=f"{type(exc).__name__}: {exc}",
+                            error=storage_error,
                             retry_seconds=delay,
                             lease_owner=delivery.lease_owner,
                     )
@@ -306,6 +314,58 @@ class LightStateScheduler:
             else:
                 await self._db.finish_schedule_change_delivery(
                     delivery.event_id, lease_owner=delivery.lease_owner
+                )
+
+    async def _drain_notify_test_outbox(self) -> None:
+        claim = getattr(self._db, "claim_notify_test_delivery", None)
+        if claim is None:
+            return
+        for _ in range(5):
+            delivery = await claim()
+            if delivery is None:
+                break
+            text = (
+                "🧪 ТЕСТ СПОВІЩЕННЯ\n"
+                "Це перевірка доставки push-повідомлень.\n\n"
+                f"{delivery.region_name} · Черга {delivery.queue}.{delivery.subqueue}\n"
+                "Затримка: 5 хв"
+            )
+            try:
+                await self._bot.send_message(chat_id=delivery.telegram_id, text=text)
+            except Exception as exc:
+                status = _notification_failure_status(exc)
+                retry_seconds = _telegram_retry_seconds(exc, delivery.attempt_count)
+                if status == "unknown":
+                    storage_error = f"unknown:{type(exc).__name__}"
+                elif type(exc).__name__ in {
+                    "TelegramForbiddenError",
+                    "TelegramNotFound",
+                    "TelegramUnauthorizedError",
+                }:
+                    storage_error = f"permanent:{type(exc).__name__}: {exc}"
+                else:
+                    storage_error = f"{_telegram_error_storage(exc)}: {exc}"
+                if storage_error.startswith("permanent:") or storage_error.startswith("confirmed:"):
+                    final_status = "dead"
+                elif delivery.attempt_count >= 8:
+                    final_status = "dead"
+                else:
+                    final_status = status
+                try:
+                    await self._db.finish_notify_test_delivery(
+                        delivery.event_key,
+                        lease_owner=delivery.lease_owner,
+                        status=final_status,
+                        error=storage_error,
+                        retry_seconds=retry_seconds,
+                    )
+                except Exception:
+                    logger.exception("Could not persist notify-test outcome event=%s", delivery.event_key)
+            else:
+                await self._db.finish_notify_test_delivery(
+                    delivery.event_key,
+                    lease_owner=delivery.lease_owner,
+                    status="sent",
                 )
 
     async def _check_user(self, user: User, schedule: DaySchedule, state: str, now: datetime) -> None:
@@ -686,8 +746,13 @@ def _telegram_retry_seconds(exc: Exception, attempt: int) -> int:
     if isinstance(retry_after, (int, float)) and retry_after >= 0:
         return min(3600, int(retry_after))
     name = type(exc).__name__
-    if name in {"TelegramRetryAfter", "TelegramServerError", "TelegramNetworkError"}:
+    if name == "TelegramRetryAfter":
         return min(3600, 30 * (2 ** min(max(attempt - 1, 0), 7)))
+    if name in {"TelegramServerError", "TelegramNetworkError", "ConnectionError"} or isinstance(
+        exc, (TimeoutError, asyncio.TimeoutError)
+    ):
+        base = min(3600, 30 * (2 ** min(max(attempt - 1, 0), 7)))
+        return max(1, int(base * random.uniform(0.8, 1.2)))
     return 0
 
 
@@ -698,5 +763,12 @@ def _telegram_error_storage(exc: Exception) -> str:
     permanent_names = {
         "TelegramForbiddenError", "TelegramNotFound", "TelegramUnauthorizedError",
     }
-    prefix = "permanent:" if type(exc).__name__ in permanent_names else ""
+    confirmed_names = {"TelegramBadRequest", "TelegramConflictError"}
+    prefix = (
+        "permanent:"
+        if type(exc).__name__ in permanent_names
+        else "confirmed:"
+        if type(exc).__name__ in confirmed_names
+        else ""
+    )
     return f"{prefix}{type(exc).__name__}"

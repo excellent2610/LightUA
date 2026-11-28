@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from bot.scheduler import LightStateScheduler
 from bot.scheduler import _notification_failure_status, _telegram_retry_seconds
 from db.database import Database
-from db.models import LastState, ScheduleChangeDelivery, User
+from db.models import LastState, NotifyTestDelivery, ScheduleChangeDelivery, User
 from parsing.alerts_parser import (DaySchedule, ParserError, ScheduleInterval,
     _extract_group_intervals, _extract_schedule_date, _extract_source_updated_at)
 from bs4 import BeautifulSoup
@@ -66,6 +66,7 @@ class FakeDatabase:
         self.monotonic = 0.0
         self.deliveries: list[dict[str, object]] = []
         self.delivery_seq = 0
+        self.notify_tests: dict[str, dict[str, object]] = {}
 
     async def get_users_with_notifications(self) -> list[User]:
         return self.users
@@ -119,7 +120,7 @@ class FakeDatabase:
     async def claim_schedule_change_delivery(self):
         async with self.notice_lock:
             for row in self.deliveries:
-                if row["status"] == "pending" and row["available_at"] <= self.monotonic:
+                if row["status"] in {"pending", "unknown"} and row["available_at"] <= self.monotonic:
                     row["status"] = "processing"
                     row["attempt_count"] += 1
                     row["lease_owner"] = uuid.uuid4().hex
@@ -134,9 +135,69 @@ class FakeDatabase:
             row = next(d for d in self.deliveries if d["id"] == delivery_id)
             if row.get("lease_owner") != lease_owner:
                 return
-            row["status"] = "pending" if error and row["attempt_count"] < 8 else ("dead" if error else "sent")
+            no_retry = error and (
+                str(error).startswith("permanent:")
+                or str(error).startswith("confirmed:")
+            )
+            unknown = error and str(error).startswith("unknown:")
+            row["status"] = (
+                "unknown" if unknown and row["attempt_count"] < 8
+                else "pending" if error and not no_retry and row["attempt_count"] < 8
+                else ("dead" if error else "sent")
+            )
             row["available_at"] = self.monotonic + retry_seconds
             row["error"] = error
+
+    async def create_notify_test_event(
+        self, *, telegram_id, region_slug, region_name, queue, subqueue, send_at
+    ) -> str:
+        event_key = uuid.uuid4().hex
+        self.notify_tests[event_key] = {
+            "telegram_id": telegram_id,
+            "region_name": region_name,
+            "queue": queue,
+            "subqueue": subqueue,
+            "status": "pending",
+            "attempt_count": 0,
+            "lease_owner": None,
+            "available_at": self.monotonic + 300,
+        }
+        return event_key
+
+    async def claim_notify_test_delivery(self) -> NotifyTestDelivery | None:
+        async with self.notice_lock:
+            for event_key, row in self.notify_tests.items():
+                if row["status"] not in {"pending", "unknown"}:
+                    continue
+                if float(row["available_at"]) > self.monotonic:
+                    continue
+                lease_owner = uuid.uuid4().hex
+                row["status"] = "processing"
+                row["attempt_count"] = int(row["attempt_count"]) + 1
+                row["lease_owner"] = lease_owner
+                return NotifyTestDelivery(
+                    event_key,
+                    int(row["telegram_id"]),
+                    str(row["region_name"]),
+                    int(row["queue"]),
+                    int(row["subqueue"]),
+                    int(row["attempt_count"]),
+                    lease_owner,
+                )
+        return None
+
+    async def finish_notify_test_delivery(
+        self, event_key, *, lease_owner, status, error=None, retry_seconds=0
+    ) -> bool:
+        async with self.notice_lock:
+            row = self.notify_tests[event_key]
+            if row["lease_owner"] != lease_owner:
+                return False
+            row["status"] = status
+            row["error"] = error
+            row["available_at"] = self.monotonic + retry_seconds
+            row["lease_owner"] = None
+            return True
 
     async def get_last_state(self, user_id: int) -> LastState:
         return LastState(user_id, self.states[user_id], self.checked_at[user_id])
@@ -150,11 +211,24 @@ class FakeDatabase:
             key = str(event["event_key"])
             old = self.final_events.get(key)
             if old:
+                if old["status"] == "pending" and int(old["attempt_count"]) >= 8:
+                    if self.monotonic - float(old["last_attempt"]) >= 120:
+                        old["status"] = "dead"
+                        return False
+                if old["status"] in {"unknown", "failed"} and int(old["attempt_count"]) >= 8:
+                    retry_at = float(old.get("retry_at", old["last_attempt"]))
+                    if self.monotonic >= retry_at:
+                        old["status"] = "dead"
+                        return False
                 if old["status"] not in {"failed", "unknown"}:
                     return False
-                if str(old.get("error", "")).startswith("permanent:"):
+                if str(old.get("error", "")).startswith(("permanent:", "confirmed:")):
                     return False
-                if self.monotonic - float(old["last_attempt"]) < int(event.get("retry_after_seconds", 300)):
+                if old["status"] == "unknown":
+                    retry_at = float(old.get("retry_at", old["last_attempt"]))
+                    if self.monotonic < retry_at:
+                        return False
+                elif self.monotonic - float(old["last_attempt"]) < int(event.get("retry_after_seconds", 300)):
                     return False
             self.final_events[key] = {
                 **event, "status": "pending",
@@ -173,6 +247,7 @@ class FakeDatabase:
                     return
                 row["status"] = status
                 row["error"] = error
+                row["retry_at"] = self.monotonic + retry_seconds
 
 
 class FakeParser:
@@ -199,6 +274,7 @@ class FakeBot:
         if self.failure is not None and (
             FINAL_NOTICE_MARKER in message or "☀️ Графік відключень" in message
             or "🔄 Графік оновлено!" in message
+            or "ТЕСТ СПОВІЩЕННЯ" in message
         ):
             failure, self.failure = self.failure, None
             raise failure
@@ -233,6 +309,8 @@ class FakeConnection:
             self.storage[("last_state", user_id)] = event_key
             return "UPDATE 1"
         elif "UPDATE no_outage_notification_events" in query:
+            if not args:
+                return "UPDATE 0"
             key, status, error = args
             event = self.storage.get(("event", key))
             if event and event["status"] == "pending":
@@ -617,13 +695,20 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         class TelegramBadRequest(Exception):
             pass
 
+        class TelegramServerError(Exception):
+            pass
+
         self.assertEqual(_notification_failure_status(TelegramRetryAfter()), "failed")
         self.assertEqual(_notification_failure_status(TelegramNetworkError()), "unknown")
+        self.assertEqual(_notification_failure_status(TelegramServerError()), "unknown")
         self.assertEqual(_notification_failure_status(TelegramBadRequest()), "failed")
         self.assertEqual(_telegram_retry_seconds(TelegramRetryAfter(), 1), 42)
         network_retry = _telegram_retry_seconds(TelegramNetworkError(), 3)
-        self.assertGreater(network_retry, 30)
-        self.assertLessEqual(network_retry, 3600)
+        server_retry = _telegram_retry_seconds(TelegramServerError(), 3)
+        self.assertGreaterEqual(network_retry, 96)
+        self.assertLessEqual(network_retry, 144)
+        self.assertGreaterEqual(server_retry, 96)
+        self.assertLessEqual(server_retry, 144)
 
     async def test_stale_lease_owner_cannot_finish_reclaimed_event(self) -> None:
         key = "lease-event"
@@ -645,6 +730,70 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
             key, "sent", lease_owner="worker-a"
         )
         self.assertEqual(self.db.final_events[key]["status"], "sent")
+
+    async def test_eighth_expired_lease_is_not_left_pending_forever(self) -> None:
+        key = "expired-eighth-attempt"
+        await self.db.claim_no_more_outages_notification(
+            event_key=key,
+            telegram_id=11,
+            region_slug="region-a",
+            queue=2,
+            subqueue=1,
+            schedule_date=NOW.date(),
+            schedule_fingerprint="[]",
+            lease_owner="worker-a",
+        )
+        event = self.db.final_events[key]
+        event["attempt_count"] = 8
+        event["status"] = "pending"
+        event["last_attempt"] = self.db.monotonic
+        self.db.monotonic += 121
+
+        claimed = await self.db.claim_no_more_outages_notification(
+            event_key=key,
+            telegram_id=11,
+            region_slug="region-a",
+            queue=2,
+            subqueue=1,
+            schedule_date=NOW.date(),
+            schedule_fingerprint="[]",
+            lease_owner="worker-b",
+        )
+
+        self.assertFalse(claimed)
+        self.assertEqual(event["status"], "dead")
+
+    async def test_eighth_ambiguous_attempt_is_dead_after_due_backoff(self) -> None:
+        key = "expired-unknown-attempt"
+        await self.db.claim_no_more_outages_notification(
+            event_key=key,
+            telegram_id=11,
+            region_slug="region-a",
+            queue=2,
+            subqueue=1,
+            schedule_date=NOW.date(),
+            schedule_fingerprint="[]",
+            lease_owner="worker-a",
+        )
+        event = self.db.final_events[key]
+        event["attempt_count"] = 8
+        event["status"] = "unknown"
+        event["retry_at"] = self.db.monotonic + 30
+        self.db.monotonic += 31
+
+        claimed = await self.db.claim_no_more_outages_notification(
+            event_key=key,
+            telegram_id=11,
+            region_slug="region-a",
+            queue=2,
+            subqueue=1,
+            schedule_date=NOW.date(),
+            schedule_fingerprint="[]",
+            lease_owner="worker-b",
+        )
+
+        self.assertFalse(claimed)
+        self.assertEqual(event["status"], "dead")
 
     async def test_overdue_warning_is_not_sent(self) -> None:
         user = self.users[0]
@@ -938,14 +1087,14 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finals, [11, 12])
 
     async def test_confirmed_telegram_error_can_retry_and_success_marks_sent(self) -> None:
-        class TelegramBadRequest(Exception):
-            pass
+        class TelegramRetryAfter(Exception):
+            retry_after = 42
 
         user = self.users[0]
         schedule = DaySchedule(user.region_slug, user.region_name, user.queue, user.subqueue,
             [ScheduleInterval(time(8), time(10), "off")], schedule_date=NOW.date(),
             fetched_at=NOW - timedelta(minutes=10), source_updated_at=NOW - timedelta(minutes=10))
-        self.bot.failure = TelegramBadRequest("rejected")
+        self.bot.failure = TelegramRetryAfter("retry")
         await self._run_end_of_day(schedule)
         key, event = next(iter(self.db.final_events.items()))
         self.assertEqual(event["status"], "failed")
@@ -954,7 +1103,7 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.final_events[key]["status"], "sent")
         self.assertEqual(sum(FINAL_NOTICE_MARKER in str(m["text"]) for m in self.bot.messages), 1)
 
-    async def test_ambiguous_timeout_is_not_retried(self) -> None:
+    async def test_ambiguous_timeout_is_not_retried_before_backoff(self) -> None:
         user = self.users[0]
         schedule = DaySchedule(user.region_slug, user.region_name, user.queue, user.subqueue,
             [ScheduleInterval(time(8), time(10), "off")], schedule_date=NOW.date(),
@@ -965,6 +1114,30 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["status"], "unknown")
         await self._run_end_of_day(schedule)
         self.assertEqual(sum(FINAL_NOTICE_MARKER in str(m["text"]) for m in self.bot.messages), 0)
+
+    async def test_ambiguous_timeout_is_retried_after_backoff(self) -> None:
+        user = self.users[0]
+        schedule = DaySchedule(
+            user.region_slug,
+            user.region_name,
+            user.queue,
+            user.subqueue,
+            [ScheduleInterval(time(8), time(10), "off")],
+            schedule_date=NOW.date(),
+            fetched_at=NOW - timedelta(minutes=10),
+            source_updated_at=NOW - timedelta(minutes=10),
+        )
+        self.bot.failure = TimeoutError("unknown delivery result")
+        await self._run_end_of_day(schedule)
+        event = next(iter(self.db.final_events.values()))
+        self.assertEqual(event["status"], "unknown")
+        self.assertGreater(event["retry_at"], self.db.monotonic)
+
+        self.db.monotonic = float(event["retry_at"]) + 1
+        self.bot.failure = None
+        await self._run_end_of_day(schedule)
+        event = next(iter(self.db.final_events.values()))
+        self.assertEqual(event["status"], "sent")
 
     async def test_a_b_a_event_sequence_is_deduplicated_by_history(self) -> None:
         user = self.users[0]
@@ -1316,7 +1489,9 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         target = ("region-a", 2, 1)
         self.parser.schedules[target] = make_schedule(*target, start=1)
         await self._check(self.scheduler)
-        self.bot.failure = RuntimeError("temporary Telegram failure")
+        class TelegramRetryAfter(Exception):
+            retry_after = 30
+        self.bot.failure = TelegramRetryAfter("retry")
         await self._check(self.scheduler)  # Confirmation commits event; first attempt fails.
         pending = [d for d in self.db.deliveries if d["recipient_id"] == 11]
         self.assertEqual(pending[0]["status"], "pending")
@@ -1325,6 +1500,85 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.db.monotonic += 30
         await restarted._drain_schedule_change_outbox()
         self.assertEqual(pending[0]["status"], "sent")
+
+    async def test_notify_test_survives_scheduler_restart(self) -> None:
+        event_key = await self.db.create_notify_test_event(
+            telegram_id=11,
+            region_slug="region-a",
+            region_name="region-a",
+            queue=2,
+            subqueue=1,
+            send_at=NOW + timedelta(minutes=5),
+        )
+        restarted = LightStateScheduler(self.bot, self.db, self.parser)
+        await restarted._drain_notify_test_outbox()
+        self.assertEqual(self.db.notify_tests[event_key]["status"], "pending")
+
+        self.db.monotonic += 300
+        await restarted._drain_notify_test_outbox()
+        test_messages = [
+            message for message in self.bot.messages
+            if "ТЕСТ СПОВІЩЕННЯ" in str(message["text"])
+        ]
+        self.assertEqual(len(test_messages), 1)
+        self.assertEqual(test_messages[0]["chat_id"], 11)
+        self.assertEqual(self.db.notify_tests[event_key]["status"], "sent")
+
+    async def test_notify_test_ambiguous_result_retries_after_backoff(self) -> None:
+        event_key = await self.db.create_notify_test_event(
+            telegram_id=11,
+            region_slug="region-a",
+            region_name="region-a",
+            queue=2,
+            subqueue=1,
+            send_at=NOW + timedelta(minutes=5),
+        )
+        self.db.monotonic += 300
+
+        class TelegramNetworkError(Exception):
+            pass
+
+        self.bot.failure = TelegramNetworkError("unknown")
+        await self.scheduler._drain_notify_test_outbox()
+        row = self.db.notify_tests[event_key]
+        self.assertEqual(row["status"], "unknown")
+        retry_at = float(row["available_at"])
+        self.assertGreater(retry_at, self.db.monotonic)
+
+        self.db.monotonic = retry_at + 1
+        self.bot.failure = None
+        await self.scheduler._drain_notify_test_outbox()
+        self.assertEqual(row["status"], "sent")
+
+    async def test_schedule_change_outbox_retries_ambiguous_result_with_backoff(self) -> None:
+        self.db.delivery_seq += 1
+        self.db.deliveries.append({
+            "id": self.db.delivery_seq,
+            "event_key": "ambiguous-outbox",
+            "recipient_id": 11,
+            "previous_json": "[]",
+            "current_json": "[]",
+            "queue": 2,
+            "subqueue": 1,
+            "status": "pending",
+            "attempt_count": 0,
+            "available_at": self.db.monotonic,
+            "lease_owner": None,
+        })
+
+        class TelegramNetworkError(Exception):
+            pass
+
+        self.bot.failure = TelegramNetworkError("network result unknown")
+        await self.scheduler._drain_schedule_change_outbox()
+
+        delivery = self.db.deliveries[-1]
+        self.assertEqual(delivery["status"], "unknown")
+        self.assertTrue(str(delivery["error"]).startswith("unknown:"))
+        self.assertGreater(delivery["available_at"], self.db.monotonic)
+        self.db.monotonic = float(delivery["available_at"]) + 1
+        await self.scheduler._drain_schedule_change_outbox()
+        self.assertEqual(delivery["status"], "sent")
 
     async def test_restart_after_outbox_commit_before_first_send(self) -> None:
         await self._check(self.scheduler)
@@ -1467,13 +1721,13 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum("☀️ Графік відключень" in str(m["text"]) for m in self.bot.messages), 1)
 
     async def test_morning_telegram_error_can_retry_after_throttle(self) -> None:
-        class TelegramBadRequest(Exception):
-            pass
+        class TelegramRetryAfter(Exception):
+            retry_after = 42
 
         user = self.users[0]
         now = datetime(2026, 10, 17, 7, 0, tzinfo=KYIV)
         schedule = make_morning_schedule(user, now)
-        self.bot.failure = TelegramBadRequest("rejected")
+        self.bot.failure = TelegramRetryAfter("retry")
         await self.scheduler._send_morning_schedule_if_due(user, schedule, "on", now)
         event = next(iter(self.db.final_events.values()))
         self.assertEqual(event["status"], "failed")

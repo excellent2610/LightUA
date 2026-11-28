@@ -967,6 +967,15 @@ class ObservationDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.statements.append(query)
                 return "test-signing-secret"
 
+            def transaction(self):
+                return self
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
         class InitPool:
             def __init__(self, connection) -> None:
                 self.connection = connection

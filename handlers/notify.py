@@ -249,22 +249,17 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
             "🧪 Тест заплановано. Тестове повідомлення прийде через 5 хвилин.",
             telegram_id=user.telegram_id,
         )
-
-        async def send_delayed_test() -> None:
-            await asyncio.sleep(5 * 60)
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                (
-                    "🧪 ТЕСТ СПОВІЩЕННЯ\n"
-                    "Це перевірка доставки push-повідомлень.\n\n"
-                    f"{user.region_name} · Черга {user.queue}.{user.subqueue}\n"
-                    "Затримка: 5 хв"
-                ),
+        try:
+            await db.create_notify_test_event(
                 telegram_id=user.telegram_id,
+                region_slug=user.region_slug,
+                region_name=user.region_name,
+                queue=user.queue,
+                subqueue=user.subqueue,
+                send_at=now_kyiv() + timedelta(minutes=5),
             )
-
-        asyncio.create_task(send_delayed_test())
+        except Exception:
+            logger.exception("Could not persist /notify_test event user=%s", user.telegram_id)
 
     @router.message(Command("notify_off"), StateFilter("*"))
     async def notify_off(message: Message) -> None:

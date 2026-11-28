@@ -159,6 +159,17 @@ class ScheduleChangeDelivery:
     lease_owner: str
 
 
+@dataclass(slots=True)
+class NotifyTestDelivery:
+    event_key: str
+    telegram_id: int
+    region_name: str
+    queue: int
+    subqueue: int
+    attempt_count: int
+    lease_owner: str
+
+
 @dataclass(frozen=True, slots=True)
 class AdCampaign:
     id: str
