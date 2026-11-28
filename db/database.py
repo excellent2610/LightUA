@@ -149,6 +149,9 @@ CREATE TABLE IF NOT EXISTS no_outage_notification_events (
     attempt_count INTEGER NOT NULL DEFAULT 1,
     last_attempt_at TIMESTAMP NOT NULL DEFAULT NOW(),
     last_error TEXT,
+    lease_until TIMESTAMPTZ,
+    lease_owner TEXT,
+    retry_after_at TIMESTAMPTZ,
     updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 )
 """
@@ -287,12 +290,49 @@ class Database:
                 subqueue INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending','processing','sent','dead')),
                 attempt_count INTEGER NOT NULL DEFAULT 0, available_at TIMESTAMP NOT NULL DEFAULT NOW(),
-                lease_until TIMESTAMP, last_error TEXT, UNIQUE (event_key, recipient_id))""")
+                lease_until TIMESTAMP, last_error TEXT, lease_owner TEXT,
+                UNIQUE (event_key, recipient_id))""")
+            await connection.execute(
+                "ALTER TABLE schedule_change_deliveries "
+                "ADD COLUMN IF NOT EXISTS lease_owner TEXT"
+            )
+            await connection.execute(
+                "ALTER TABLE schedule_change_deliveries "
+                "ALTER COLUMN available_at TYPE TIMESTAMPTZ "
+                "USING available_at AT TIME ZONE 'Europe/Kyiv'"
+            )
+            await connection.execute(
+                "ALTER TABLE schedule_change_deliveries "
+                "ALTER COLUMN lease_until TYPE TIMESTAMPTZ "
+                "USING lease_until AT TIME ZONE 'Europe/Kyiv'"
+            )
             await connection.execute("CREATE INDEX IF NOT EXISTS schedule_change_delivery_pending_idx ON schedule_change_deliveries(status, available_at, id)")
             await connection.execute(NO_OUTAGE_EVENTS_TABLE_SQL)
             await connection.execute(
                 "ALTER TABLE no_outage_notification_events "
                 "ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'no_outages'"
+            )
+            await connection.execute(
+                "ALTER TABLE no_outage_notification_events "
+                "ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ"
+            )
+            await connection.execute(
+                "ALTER TABLE no_outage_notification_events "
+                "ADD COLUMN IF NOT EXISTS lease_owner TEXT"
+            )
+            await connection.execute(
+                "ALTER TABLE no_outage_notification_events "
+                "ADD COLUMN IF NOT EXISTS retry_after_at TIMESTAMPTZ"
+            )
+            await connection.execute(
+                "ALTER TABLE no_outage_notification_events "
+                "ALTER COLUMN last_attempt_at TYPE TIMESTAMPTZ "
+                "USING last_attempt_at AT TIME ZONE 'Europe/Kyiv'"
+            )
+            await connection.execute(
+                "ALTER TABLE no_outage_notification_events "
+                "ALTER COLUMN updated_at TYPE TIMESTAMPTZ "
+                "USING updated_at AT TIME ZONE 'Europe/Kyiv'"
             )
             ad_schema_ready = False
             try:
@@ -935,8 +975,10 @@ class Database:
         pool = self._require_pool()
         async with pool.acquire() as connection:
             async with connection.transaction():
+                lease_owner = uuid.uuid4().hex
                 await connection.execute("""UPDATE schedule_change_deliveries SET status='dead',
-                    lease_until=NULL,last_error=COALESCE(last_error,'delivery attempt limit reached')
+                    lease_until=NULL,lease_owner=NULL,
+                    last_error=COALESCE(last_error,'delivery attempt limit reached')
                     WHERE attempt_count>=8 AND ((status='pending' AND available_at<=NOW())
                         OR (status='processing' AND lease_until<NOW()))""")
                 row = await connection.fetchrow("""WITH next AS (
@@ -946,22 +988,30 @@ class Database:
                       AND attempt_count<8
                     ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
                     UPDATE schedule_change_deliveries d SET status='processing',
-                    attempt_count=d.attempt_count+1,lease_until=NOW()+INTERVAL '2 minutes'
+                    attempt_count=d.attempt_count+1,lease_until=NOW()+INTERVAL '2 minutes',
+                    lease_owner=$1
                     FROM next WHERE d.id=next.id
-                    RETURNING d.id,d.recipient_id,d.previous_json,d.current_json,d.queue,d.subqueue,d.attempt_count""")
+                    RETURNING d.id,d.recipient_id,d.previous_json,d.current_json,d.queue,d.subqueue,d.attempt_count""",
+                    lease_owner)
                 if row is None:
                     return None
                 return ScheduleChangeDelivery(row["id"], row["recipient_id"], row["previous_json"],
-                    row["current_json"], row["queue"], row["subqueue"], row["attempt_count"])
+                    row["current_json"], row["queue"], row["subqueue"], row["attempt_count"],
+                    lease_owner)
 
-    async def finish_schedule_change_delivery(self, delivery_id: int, *, error: str | None = None,
+    async def finish_schedule_change_delivery(self, delivery_id: int, *,
+                                              lease_owner: str,
+                                              error: str | None = None,
                                               retry_seconds: int = 0) -> None:
         pool = self._require_pool()
         async with pool.acquire() as connection:
             await connection.execute("""UPDATE schedule_change_deliveries SET
                 status=CASE WHEN $2::TEXT IS NULL THEN 'sent' WHEN attempt_count>=8 THEN 'dead' ELSE 'pending' END,
-                available_at=NOW()+($3 * INTERVAL '1 second'), lease_until=NULL,last_error=$2
-                WHERE id=$1""", delivery_id, error[:1000] if error else None, retry_seconds)
+                available_at=NOW()+($3 * INTERVAL '1 second'), lease_until=NULL,
+                lease_owner=NULL,last_error=$2
+                WHERE id=$1 AND status='processing'
+                  AND lease_owner=$4""",
+                delivery_id, error[:1000] if error else None, retry_seconds, lease_owner)
 
     async def upsert_user_registration(
         self,
@@ -1089,42 +1139,72 @@ class Database:
         self, *, event_key: str, telegram_id: int, region_slug: str,
         queue: int, subqueue: int, schedule_date, schedule_fingerprint: str,
         retry_after_seconds: int = 300, event_type: str = "no_outages",
+        lease_owner: str | None = None,
     ) -> bool:
-        """Atomically reserve one event; only confirmed failures may be retried."""
+        """Atomically reserve one event with crash recovery and bounded retries."""
         pool = self._require_pool()
+        owner = lease_owner or uuid.uuid4().hex
         async with self._write_lock:
             async with pool.acquire() as connection:
                 claimed = await connection.fetchval(
                     """INSERT INTO no_outage_notification_events
                        (event_key, telegram_id, region_slug, queue, subqueue, schedule_date,
-                        schedule_fingerprint, event_type, status, attempt_count, last_attempt_at)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, NOW())
+                        schedule_fingerprint, event_type, status, attempt_count,
+                        last_attempt_at, lease_until, lease_owner)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', 1, NOW(),
+                               NOW() + INTERVAL '2 minutes', $10)
                        ON CONFLICT (event_key) DO UPDATE SET
-                         status = 'pending', attempt_count = no_outage_notification_events.attempt_count + 1,
+                         status = 'pending',
+                         attempt_count = no_outage_notification_events.attempt_count + 1,
                          region_slug = EXCLUDED.region_slug, queue = EXCLUDED.queue,
                          subqueue = EXCLUDED.subqueue, schedule_date = EXCLUDED.schedule_date,
                          schedule_fingerprint = EXCLUDED.schedule_fingerprint,
                          event_type = EXCLUDED.event_type,
-                         last_attempt_at = NOW(), last_error = NULL, updated_at = NOW()
-                       WHERE no_outage_notification_events.status = 'failed'
-                         AND no_outage_notification_events.last_attempt_at <=
+                         last_attempt_at = NOW(), last_error = NULL, updated_at = NOW(),
+                         lease_until = NOW() + INTERVAL '2 minutes',
+                         lease_owner = EXCLUDED.lease_owner,
+                         retry_after_at = NULL
+                       WHERE (
+                         no_outage_notification_events.status = 'pending'
+                         AND no_outage_notification_events.lease_until IS NOT NULL
+                         AND no_outage_notification_events.lease_until <= NOW()
+                         AND no_outage_notification_events.attempt_count < 8
+                       ) OR (
+                         no_outage_notification_events.status IN ('failed', 'unknown')
+                         AND no_outage_notification_events.last_error NOT LIKE 'permanent:%'
+                         AND no_outage_notification_events.attempt_count < 8
+                         AND (
+                           no_outage_notification_events.retry_after_at IS NULL
+                           OR no_outage_notification_events.retry_after_at <= NOW()
+                         )
+                         AND (
+                           no_outage_notification_events.retry_after_at IS NOT NULL
+                           OR no_outage_notification_events.last_attempt_at <=
                              NOW() - ($9 * INTERVAL '1 second')
+                         )
+                       )
                        RETURNING event_key""",
                     event_key, telegram_id, region_slug, queue, subqueue, schedule_date,
-                    schedule_fingerprint, event_type, retry_after_seconds,
+                    schedule_fingerprint, event_type, retry_after_seconds, owner,
                 )
                 return claimed is not None
 
     async def finish_no_more_outages_notification(
-        self, event_key: str, status: str, error: str | None = None
+        self, event_key: str, status: str, error: str | None = None,
+        *, lease_owner: str, retry_seconds: int = 0,
     ) -> None:
         if status not in {"sent", "failed", "unknown"}:
             raise ValueError(f"Invalid notification status: {status}")
         await self._execute_write(
             """UPDATE no_outage_notification_events
-               SET status = $2, last_error = $3, updated_at = NOW()
-               WHERE event_key = $1 AND status = 'pending'""",
-            (event_key, status, error[:1000] if error else None),
+               SET status = $2, last_error = $3, updated_at = NOW(), lease_until = NULL,
+                   retry_after_at = CASE WHEN $2 IN ('failed','unknown') AND $5 > 0
+                                         THEN NOW() + ($5 * INTERVAL '1 second')
+                                         ELSE NULL END
+               WHERE event_key = $1 AND status = 'pending'
+                 AND lease_owner=$4""",
+            (event_key, status, error[:1000] if error else None,
+             lease_owner, retry_seconds),
         )
 
     async def delete_last_state(self, telegram_id: int) -> None:

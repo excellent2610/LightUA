@@ -156,6 +156,7 @@ class ScheduleChangeDelivery:
     queue: int
     subqueue: int
     attempt_count: int
+    lease_owner: str
 
 
 @dataclass(frozen=True, slots=True)

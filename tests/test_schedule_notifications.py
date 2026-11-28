@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+import uuid
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from bot.scheduler import LightStateScheduler
+from bot.scheduler import _notification_failure_status, _telegram_retry_seconds
 from db.database import Database
 from db.models import LastState, ScheduleChangeDelivery, User
 from parsing.alerts_parser import (DaySchedule, ParserError, ScheduleInterval,
     _extract_group_intervals, _extract_schedule_date, _extract_source_updated_at)
 from bs4 import BeautifulSoup
+from utils.notification_schedule import find_next_transition
 
 
 KYIV = ZoneInfo("Europe/Kyiv")
@@ -119,13 +122,18 @@ class FakeDatabase:
                 if row["status"] == "pending" and row["available_at"] <= self.monotonic:
                     row["status"] = "processing"
                     row["attempt_count"] += 1
+                    row["lease_owner"] = uuid.uuid4().hex
                     return ScheduleChangeDelivery(row["id"], row["recipient_id"], row["previous_json"],
-                        row["current_json"], row["queue"], row["subqueue"], row["attempt_count"])
+                        row["current_json"], row["queue"], row["subqueue"], row["attempt_count"],
+                        row["lease_owner"])
         return None
 
-    async def finish_schedule_change_delivery(self, delivery_id, *, error=None, retry_seconds=0):
+    async def finish_schedule_change_delivery(self, delivery_id, *, lease_owner,
+                                              error=None, retry_seconds=0):
         async with self.notice_lock:
             row = next(d for d in self.deliveries if d["id"] == delivery_id)
+            if row.get("lease_owner") != lease_owner:
+                return
             row["status"] = "pending" if error and row["attempt_count"] < 8 else ("dead" if error else "sent")
             row["available_at"] = self.monotonic + retry_seconds
             row["error"] = error
@@ -142,7 +150,9 @@ class FakeDatabase:
             key = str(event["event_key"])
             old = self.final_events.get(key)
             if old:
-                if old["status"] != "failed":
+                if old["status"] not in {"failed", "unknown"}:
+                    return False
+                if str(old.get("error", "")).startswith("permanent:"):
                     return False
                 if self.monotonic - float(old["last_attempt"]) < int(event.get("retry_after_seconds", 300)):
                     return False
@@ -150,14 +160,19 @@ class FakeDatabase:
                 **event, "status": "pending",
                 "attempt_count": int(old["attempt_count"]) + 1 if old else 1,
                 "last_attempt": self.monotonic,
+                "lease_owner": event.get("lease_owner"),
             }
             return True
 
-    async def finish_no_more_outages_notification(self, event_key: str, status: str, error=None) -> None:
+    async def finish_no_more_outages_notification(self, event_key: str, status: str, error=None,
+                                                   *, lease_owner, retry_seconds=0) -> None:
         async with self.notice_lock:
-            if self.final_events[event_key]["status"] == "pending":
-                self.final_events[event_key]["status"] = status
-                self.final_events[event_key]["error"] = error
+            row = self.final_events[event_key]
+            if row["status"] == "pending":
+                if row.get("lease_owner") != lease_owner:
+                    return
+                row["status"] = status
+                row["error"] = error
 
 
 class FakeParser:
@@ -232,7 +247,7 @@ class FakeConnection:
             return self.storage.get((region, queue, subqueue))
         if "INSERT INTO no_outage_notification_events" in query:
             async with self.pool.lock:
-                key, user_id, region, queue, subqueue, schedule_date, fingerprint, event_type, _retry = args
+                key, user_id, region, queue, subqueue, schedule_date, fingerprint, event_type, _retry, _owner = args
                 if ("event", key) in self.storage:
                     return None
                 self.storage[key and ("event", key)] = {
@@ -565,6 +580,107 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.scheduler._check_user(user, missing_date, "off", now)
         self.assertEqual(self.bot.messages, [])
+
+    async def test_find_next_transition_handles_midnight_and_next_day(self) -> None:
+        user = self.users[0]
+        wrapped = DaySchedule(
+            user.region_slug, user.region_name, user.queue, user.subqueue,
+            [ScheduleInterval(time(23), time(2), "off")],
+            schedule_date=NOW.date(),
+        )
+        first = find_next_transition(wrapped, NOW.replace(hour=21, minute=55))
+        self.assertEqual(first[0].isoformat(), "2026-10-17T23:00:00+03:00")
+        self.assertEqual(first[1], "outage")
+
+        next_day = NOW.replace(hour=1, minute=55) + timedelta(days=1)
+        restoration = find_next_transition(wrapped, next_day)
+        self.assertEqual(restoration[0].isoformat(), "2026-10-18T02:00:00+03:00")
+        self.assertEqual(restoration[1], "restoration")
+
+        tomorrow = find_next_transition(
+            DaySchedule(
+                user.region_slug, user.region_name, user.queue, user.subqueue,
+                [ScheduleInterval(time(10), time(11), "off")],
+                schedule_date=NOW.date() + timedelta(days=1),
+            ),
+            NOW,
+        )
+        self.assertEqual(tomorrow[0].isoformat(), "2026-10-18T10:00:00+03:00")
+
+    async def test_notification_failure_classification_and_retry_after(self) -> None:
+        class TelegramRetryAfter(Exception):
+            retry_after = 42
+
+        class TelegramNetworkError(Exception):
+            pass
+
+        class TelegramBadRequest(Exception):
+            pass
+
+        self.assertEqual(_notification_failure_status(TelegramRetryAfter()), "failed")
+        self.assertEqual(_notification_failure_status(TelegramNetworkError()), "unknown")
+        self.assertEqual(_notification_failure_status(TelegramBadRequest()), "failed")
+        self.assertEqual(_telegram_retry_seconds(TelegramRetryAfter(), 1), 42)
+        network_retry = _telegram_retry_seconds(TelegramNetworkError(), 3)
+        self.assertGreater(network_retry, 30)
+        self.assertLessEqual(network_retry, 3600)
+
+    async def test_stale_lease_owner_cannot_finish_reclaimed_event(self) -> None:
+        key = "lease-event"
+        await self.db.claim_no_more_outages_notification(
+            event_key=key,
+            telegram_id=11,
+            region_slug="region-a",
+            queue=2,
+            subqueue=1,
+            schedule_date=NOW.date(),
+            schedule_fingerprint="[]",
+            lease_owner="worker-a",
+        )
+        await self.db.finish_no_more_outages_notification(
+            key, "sent", lease_owner="worker-b"
+        )
+        self.assertEqual(self.db.final_events[key]["status"], "pending")
+        await self.db.finish_no_more_outages_notification(
+            key, "sent", lease_owner="worker-a"
+        )
+        self.assertEqual(self.db.final_events[key]["status"], "sent")
+
+    async def test_overdue_warning_is_not_sent(self) -> None:
+        user = self.users[0]
+        schedule = DaySchedule(
+            user.region_slug, user.region_name, user.queue, user.subqueue,
+            [ScheduleInterval(time(19), time(20), "off")],
+            schedule_date=date(2026, 10, 18),
+        )
+        now = datetime(2026, 10, 18, 18, 58, tzinfo=KYIV)
+
+        await self.scheduler._check_user(user, schedule, "on", now)
+
+        self.assertEqual(self.bot.messages, [])
+
+    async def test_only_interval_end_change_keeps_warning_event_key_stable(self) -> None:
+        user = self.users[0]
+        first = DaySchedule(
+            user.region_slug, user.region_name, user.queue, user.subqueue,
+            [ScheduleInterval(time(10), time(11), "off")],
+            schedule_date=NOW.date(),
+        )
+        changed_end = DaySchedule(
+            user.region_slug, user.region_name, user.queue, user.subqueue,
+            [ScheduleInterval(time(10), time(13), "off")],
+            schedule_date=NOW.date(),
+        )
+        now = NOW.replace(hour=9, minute=55, second=4)
+
+        await self.scheduler._check_user(user, first, "on", now)
+        await self.scheduler._check_user(user, changed_end, "on", now)
+
+        outage_messages = [
+            message for message in self.bot.messages
+            if "вимкнуть світло" in str(message["text"])
+        ]
+        self.assertEqual(len(outage_messages), 1)
 
     async def test_warning_due_time_catches_up_without_duplicate(self) -> None:
         user = self.users[0]

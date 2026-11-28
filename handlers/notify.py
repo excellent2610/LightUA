@@ -18,7 +18,8 @@ from parsing.alerts_parser import (
 )
 from utils.ads import get_ad_manager
 from utils.formatting import format_graph_message
-from utils.time_utils import now_kyiv
+from utils.notification_schedule import find_next_transition
+from utils.time_utils import KYIV_TZ, now_kyiv
 
 logger = logging.getLogger(__name__)
 
@@ -33,29 +34,30 @@ def _time_on_day(base: datetime, hhmm: str) -> datetime:
 def _next_warning_from_graph(full_graph_text: str, now_dt: datetime) -> tuple[str, str, str] | None:
     ranges: list[tuple[str, str, str]] = []
     for raw_line in full_graph_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        match = _RANGE_RE.match(line)
-        if not match:
-            continue
-        emoji, start, end = match.groups()
-        ranges.append((emoji, start, end))
+        match = _RANGE_RE.match(raw_line.strip())
+        if match:
+            ranges.append(match.groups())
 
-    candidates: list[tuple[datetime, str, str, str]] = []
+    candidates: list[tuple[datetime, str, str]] = []
+    local_now = now_dt.astimezone(KYIV_TZ)
     for emoji, start, end in ranges:
-        start_dt = _time_on_day(now_dt, start)
-        if start_dt <= now_dt:
+        start_dt = local_now.replace(
+            hour=int(start[:2]),
+            minute=int(start[3:]),
+            second=0,
+            microsecond=0,
+        )
+        if start_dt <= local_now:
             continue
-        candidates.append((start_dt, emoji, start, end))
-
+        warning_dt = start_dt - timedelta(minutes=5)
+        if warning_dt <= local_now:
+            continue
+        event_type = "ВІДКЛЮЧЕННЯ" if emoji == "🔴" else "СВІТЛО Є"
+        candidates.append((warning_dt, event_type, f"{start} – {end}"))
     if not candidates:
         return None
-
-    start_dt, emoji, start, end = min(candidates, key=lambda item: item[0])
-    event_type = "ВІДКЛЮЧЕННЯ" if emoji == "🔴" else "СВІТЛО Є"
-    warning_time = (start_dt - timedelta(minutes=5)).strftime("%H:%M")
-    return warning_time, event_type, f"{start} – {end}"
+    warning_dt, event_type, interval = min(candidates, key=lambda item: item[0])
+    return warning_dt.strftime("%H:%M"), event_type, interval
 
 
 def _build_notify_on_text(
@@ -64,9 +66,26 @@ def _build_notify_on_text(
     queue: int,
     subqueue: int,
     full_graph_text: str,
+    schedule=None,
 ) -> str:
     now_dt = now_kyiv()
-    next_warning = _next_warning_from_graph(full_graph_text=full_graph_text, now_dt=now_dt)
+    if schedule is not None:
+        transition = find_next_transition(schedule=schedule, now=now_dt)
+        if transition is None:
+            next_warning = None
+        else:
+            start_dt, event_type, interval = transition
+            warning_dt = start_dt - timedelta(minutes=5)
+            if warning_dt <= now_dt:
+                next_warning = None
+            else:
+                next_warning = (
+                    warning_dt.strftime("%H:%M"),
+                    "ВІДКЛЮЧЕННЯ" if event_type == "outage" else "СВІТЛО Є",
+                    interval,
+                )
+    else:
+        next_warning = _next_warning_from_graph(full_graph_text=full_graph_text, now_dt=now_dt)
     header = (
         "🔔 Сповіщення увімкнено!\n\n"
         f"{region_name} · Черга {queue}.{subqueue}\n"
@@ -165,6 +184,7 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
                     queue=user.queue,
                     subqueue=user.subqueue,
                     full_graph_text=full_graph_text,
+                    schedule=schedule,
                 ),
                 telegram_id=user.telegram_id,
             )

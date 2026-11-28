@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from contextlib import suppress
 from datetime import date, datetime, timedelta
 
@@ -14,6 +15,7 @@ from db.database import Database
 from db.models import User
 from parsing.alerts_parser import AlertsParser, DaySchedule, ParserError, _canonical_day_intervals
 from utils.time_utils import KYIV_TZ, is_in_quiet_hours, now_kyiv, parse_hhmm
+from utils.notification_schedule import find_next_transition
 
 logger = logging.getLogger(__name__)
 _RANGE_RE = re.compile(r"^([🟢🔴])\s+(\d{2}:\d{2})\s*[-–]\s*(\d{2}:\d{2})")
@@ -57,72 +59,27 @@ class LightStateScheduler:
     ) -> tuple[datetime, str, str] | None:
         if schedule_date is None or now.tzinfo is None:
             return None
-
-        local_now = now.astimezone(KYIV_TZ)
-        ranges: list[tuple[str, str, str]] = []
+        intervals: list[ScheduleInterval] = []
         for raw_line in full_graph_text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            match = _RANGE_RE.match(line)
+            match = _RANGE_RE.match(raw_line.strip())
             if not match:
                 continue
             emoji, start, end = match.groups()
-            ranges.append((emoji, start, end))
-
-        def minutes(value: str) -> int | None:
             try:
-                hour, minute = map(int, value.split(":"))
-            except (TypeError, ValueError):
-                return None
-            if minute >= 60 or hour > 24 or (hour == 24 and minute != 0):
-                return None
-            return hour * 60 + minute
-
-        wrapped_intervals: list[tuple[int, int]] = []
-        for emoji, start, end in ranges:
-            start_minute, end_minute = minutes(start), minutes(end)
-            if (emoji in {"🔴", "🟢"} and start_minute is not None
-                    and end_minute is not None and end_minute < start_minute):
-                wrapped_intervals.append((start_minute, end_minute))
-
-        candidates: list[tuple[datetime, str, str]] = []
-        for emoji, start, end in ranges:
-            if emoji not in {"🔴", "🟢"}:
+                start_time = datetime.strptime(start, "%H:%M").time()
+                end_time = datetime.strptime(end, "%H:%M").time()
+            except ValueError:
                 continue
-            start_minute, end_minute = minutes(start), minutes(end)
-            if (start_minute is None or end_minute is None or start_minute >= 24 * 60
-                    or end_minute == start_minute):
-                continue
-            event_date = schedule_date
-            for wrapped_start, wrapped_end in wrapped_intervals:
-                if start_minute != wrapped_end:
-                    continue
-                if (local_now.date() == schedule_date
-                        and local_now.hour * 60 + local_now.minute >= wrapped_start):
-                    event_date = schedule_date + timedelta(days=1)
-                elif (local_now.date() == schedule_date + timedelta(days=1)
-                      and local_now.hour * 60 + local_now.minute < wrapped_end):
-                    event_date = schedule_date + timedelta(days=1)
-                break
-            event_base = local_now.replace(
-                year=event_date.year,
-                month=event_date.month,
-                day=event_date.day,
-                hour=0,
-                minute=0,
-                second=0,
-                microsecond=0,
-            )
-            start_dt = self._time_on_day(event_base, start)
-            if start_dt <= local_now:
-                continue
-            event_type = "outage" if emoji == "🔴" else "restoration"
-            candidates.append((start_dt, event_type, f"{start} – {end}"))
-
-        if not candidates:
-            return None
-        return min(candidates, key=lambda item: item[0])
+            intervals.append(ScheduleInterval(
+                start_time,
+                end_time,
+                "off" if emoji == "🔴" else "on",
+                ends_at_midnight=end == "24:00",
+            ))
+        schedule = DaySchedule(
+            "", "", 0, 0, intervals, schedule_date=schedule_date
+        )
+        return find_next_transition(schedule, now)
 
     async def start(self) -> None:
         if self._task and not self._task.done():
@@ -338,13 +295,18 @@ class LightStateScheduler:
                 delay = min(3600, 30 * (2 ** min(delivery.attempt_count - 1, 7)))
                 try:
                     await self._db.finish_schedule_change_delivery(
-                        delivery.event_id, error=f"{type(exc).__name__}: {exc}", retry_seconds=delay
+                            delivery.event_id,
+                            error=f"{type(exc).__name__}: {exc}",
+                            retry_seconds=delay,
+                            lease_owner=delivery.lease_owner,
                     )
                 except Exception:
                     logger.exception("Could not persist schedule outbox retry id=%s", delivery.event_id)
                 logger.exception("Schedule outbox delivery failed id=%s", delivery.event_id)
             else:
-                await self._db.finish_schedule_change_delivery(delivery.event_id)
+                await self._db.finish_schedule_change_delivery(
+                    delivery.event_id, lease_owner=delivery.lease_owner
+                )
 
     async def _check_user(self, user: User, schedule: DaySchedule, state: str, now: datetime) -> None:
         await self._send_morning_schedule_if_due(user, schedule, state, now)
@@ -367,25 +329,40 @@ class LightStateScheduler:
             )
             next_change = None
             if date_is_usable and not source_is_stale:
-                next_change = self._next_change_from_graph(
-                    full_graph_text=full_graph_text,
-                    now=now,
-                    schedule_date=schedule.schedule_date,
-                )
+                next_change = find_next_transition(schedule, now)
             if next_change is not None and not is_in_quiet_hours(now, user.quiet_start, user.quiet_end):
                 start_dt, event_type, interval_text = next_change
                 warning_dt = start_dt - timedelta(minutes=5)
                 warning_lag_seconds = (now - warning_dt).total_seconds()
-                # Send only near the planned warning timestamp, not any time later
-                # in the whole 5-minute window (e.g. right after bot restart).
-                # A fetch can take longer than the polling interval. Keep a
-                # short catch-up window so a due warning is not lost to that
-                # request latency, while never sending it minutes late.
+                # Catch up only inside the scheduler's fetch/poll latency window.
+                # Once warning_dt has passed by more than that window, it is stale.
                 if 0 <= warning_lag_seconds <= max(20, self._interval_seconds):
-                    event_key = f"{event_type}|{start_dt.isoformat()}|{interval_text}"
-                    last_event_key = self._last_warning_event_key_by_user.get(user.telegram_id)
-                    if last_event_key != event_key:
-                        start_text, end_text = interval_text.split(" – ", 1)
+                    start_text = interval_text.split(" – ", 1)[0]
+                    end_text = interval_text.split(" – ", 1)[1] if " – " in interval_text else ""
+                    payload = (
+                        f"warning|{user.telegram_id}|{schedule.region_slug}|"
+                        f"{schedule.queue}.{schedule.subqueue}|"
+                        f"{start_dt.date().isoformat()}|{start_dt.isoformat()}|{event_type}"
+                    )
+                    event_key = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                    claimed = False
+                    lease_owner = uuid.uuid4().hex
+                    try:
+                        claimed = await self._db.claim_no_more_outages_notification(
+                            event_key=event_key,
+                            telegram_id=user.telegram_id,
+                            region_slug=schedule.region_slug,
+                            queue=schedule.queue,
+                            subqueue=schedule.subqueue,
+                            schedule_date=start_dt.date(),
+                            schedule_fingerprint=self._schedule_fingerprint(schedule),
+                            retry_after_seconds=END_OF_DAY_RETRY_SECONDS,
+                            event_type="warning",
+                            lease_owner=lease_owner,
+                        )
+                    except Exception:
+                        logger.exception("Could not reserve transition warning user=%s", user.telegram_id)
+                    if claimed:
                         if event_type == "outage":
                             warning_text = (
                                 "⚠️ За 5 хвилин вимкнуть світло\n\n"
@@ -402,8 +379,32 @@ class LightStateScheduler:
                                 f"🕓 Світло буде з {start_text} до {end_text}\n\n"
                                 "За графіком alerts.org.ua."
                             )
-                        await self._bot.send_message(chat_id=user.telegram_id, text=warning_text)
-                        self._last_warning_event_key_by_user[user.telegram_id] = event_key
+                        try:
+                            await self._bot.send_message(chat_id=user.telegram_id, text=warning_text)
+                        except Exception as exc:
+                            status = _notification_failure_status(exc)
+                            retry_seconds = _telegram_retry_seconds(exc, 1)
+                            try:
+                                await self._db.finish_no_more_outages_notification(
+                                    event_key,
+                                    status,
+                                    f"{_telegram_error_storage(exc)}: {exc}",
+                                    lease_owner=lease_owner,
+                                    retry_seconds=retry_seconds,
+                                )
+                            except Exception:
+                                logger.exception("Could not record warning outcome user=%s", user.telegram_id)
+                            logger.warning(
+                                "Transition warning send failed user=%s status=%s retry_seconds=%s",
+                                user.telegram_id, status, retry_seconds,
+                            )
+                        else:
+                            await self._db.finish_no_more_outages_notification(
+                                event_key, "sent", lease_owner=lease_owner
+                            )
+                            self._last_warning_event_key_by_user[user.telegram_id] = (
+                                f"{event_type}|{start_dt.isoformat()}"
+                            )
         except Exception:
             logger.exception("Failed to process pre-warning for user=%s", user.telegram_id)
 
@@ -510,6 +511,7 @@ class LightStateScheduler:
         event_key = hashlib.sha256(
             f"morning_schedule|{user.telegram_id}|{today.isoformat()}".encode("utf-8")
         ).hexdigest()
+        lease_owner = uuid.uuid4().hex
         try:
             claimed = await self._db.claim_no_more_outages_notification(
                 event_key=event_key,
@@ -521,6 +523,7 @@ class LightStateScheduler:
                 schedule_fingerprint=fingerprint,
                 event_type="morning_schedule",
                 retry_after_seconds=END_OF_DAY_RETRY_SECONDS,
+                lease_owner=lease_owner,
             )
         except Exception:
             logger.exception("Could not reserve morning schedule for user=%s", user.telegram_id)
@@ -533,13 +536,19 @@ class LightStateScheduler:
             status = _notification_failure_status(exc)
             try:
                 await self._db.finish_no_more_outages_notification(
-                    event_key, status, f"{type(exc).__name__}: {exc}"
+                    event_key,
+                    status,
+                    f"{_telegram_error_storage(exc)}: {exc}",
+                    lease_owner=lease_owner,
+                    retry_seconds=_telegram_retry_seconds(exc, 1),
                 )
             except Exception:
                 logger.exception("Could not record morning schedule result for user=%s", user.telegram_id)
             logger.exception("Morning schedule send failed for user=%s outcome=%s", user.telegram_id, status)
             return
-        await self._db.finish_no_more_outages_notification(event_key, "sent")
+        await self._db.finish_no_more_outages_notification(
+            event_key, "sent", lease_owner=lease_owner
+        )
         logger.info("Morning schedule sent to user=%s date=%s", user.telegram_id, today)
 
     def _has_confirmed_no_more_outages(self, schedule: DaySchedule, now: datetime) -> bool:
@@ -603,6 +612,7 @@ class LightStateScheduler:
             f"{schedule.queue}.{schedule.subqueue}|{fingerprint}"
         )
         event_key = hashlib.sha256(event_payload.encode("utf-8")).hexdigest()
+        lease_owner = uuid.uuid4().hex
         try:
             claimed = await self._db.claim_no_more_outages_notification(
                 event_key=event_key,
@@ -613,6 +623,7 @@ class LightStateScheduler:
                 schedule_date=now.astimezone(KYIV_TZ).date(),
                 schedule_fingerprint=fingerprint,
                 retry_after_seconds=END_OF_DAY_RETRY_SECONDS,
+                lease_owner=lease_owner,
             )
         except Exception:
             logger.exception(
@@ -632,7 +643,11 @@ class LightStateScheduler:
             status = _notification_failure_status(exc)
             try:
                 await self._db.finish_no_more_outages_notification(
-                    event_key, status, f"{type(exc).__name__}: {exc}"
+                    event_key,
+                    status,
+                    f"{_telegram_error_storage(exc)}: {exc}",
+                    lease_owner=lease_owner,
+                    retry_seconds=_telegram_retry_seconds(exc, 1),
                 )
             except Exception:
                 logger.exception("Failed to record end-of-day outcome for event=%s", event_key)
@@ -641,18 +656,47 @@ class LightStateScheduler:
                 user.telegram_id, status,
             )
             return
-        await self._db.finish_no_more_outages_notification(event_key, "sent")
+        await self._db.finish_no_more_outages_notification(
+            event_key, "sent", lease_owner=lease_owner
+        )
 
 
 def _notification_failure_status(exc: Exception) -> str:
     name = type(exc).__name__
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or name in {
-        "TelegramNetworkError", "TelegramServerError", "ClientTimeout", "ConnectionError",
+        "ClientTimeout", "ConnectionError",
     }:
         return "unknown"
     if name in {
+        "TelegramRetryAfter", "TelegramConflictError",
+    }:
+        return "failed"
+    if name in {"TelegramNetworkError", "TelegramServerError"}:
+        return "unknown"
+    if name in {
         "TelegramBadRequest", "TelegramForbiddenError", "TelegramNotFound",
-        "TelegramUnauthorizedError", "TelegramRetryAfter", "TelegramConflictError",
+        "TelegramUnauthorizedError",
     }:
         return "failed"
     return "unknown"
+
+
+def _telegram_retry_seconds(exc: Exception, attempt: int) -> int:
+    retry_after = getattr(exc, "retry_after", None)
+    if isinstance(retry_after, (int, float)) and retry_after >= 0:
+        return min(3600, int(retry_after))
+    name = type(exc).__name__
+    if name in {"TelegramRetryAfter", "TelegramServerError", "TelegramNetworkError"}:
+        return min(3600, 30 * (2 ** min(max(attempt - 1, 0), 7)))
+    return 0
+
+
+def _telegram_error_storage(exc: Exception) -> str:
+    status = _notification_failure_status(exc)
+    if status == "unknown":
+        return f"{type(exc).__name__}:"
+    permanent_names = {
+        "TelegramForbiddenError", "TelegramNotFound", "TelegramUnauthorizedError",
+    }
+    prefix = "permanent:" if type(exc).__name__ in permanent_names else ""
+    return f"{prefix}{type(exc).__name__}"
