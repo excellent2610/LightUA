@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import replace
-from datetime import datetime, time
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
@@ -24,6 +24,12 @@ from parsing.alerts_parser import (
     ScheduleInterval,
 )
 from parsing.coverage import SOURCE_REGION_TARGETS
+from parsing.consensus import ConsensusResult
+from parsing.models import (
+    FetchStatus,
+    ScheduleInterval as MinuteScheduleInterval,
+    SourceScheduleObservation,
+)
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -242,6 +248,51 @@ class AlertsParserFixtureTests(unittest.TestCase):
         self.assertEqual(interval.start, time(22))
         self.assertEqual(interval.end, time(0))
         self.assertTrue(interval.ends_at_midnight)
+        self.assertEqual(
+            _canonical_day_intervals([interval]),
+            [(0, 1320, "on"), (1320, 1440, "off")],
+        )
+
+    def test_multi_source_1440_end_converts_to_midnight_not_2359(self) -> None:
+        parser = AlertsParser()
+        observation = SourceScheduleObservation(
+            source_id="alerts_energy",
+            region_slug="cherkaska-oblast",
+            operator_id="operator-a",
+            queue=4,
+            subqueue=2,
+            schedule_date=date(2026, 10, 17),
+            observed_at=datetime(2026, 10, 17, 18, tzinfo=timezone.utc),
+            source_updated_at=None,
+            fetch_status=FetchStatus.SUCCESS,
+            intervals=(
+                MinuteScheduleInterval(0, 1320, "on"),
+                MinuteScheduleInterval(1320, 1440, "off"),
+            ),
+        )
+        parser._multi_source_manager.fetch_schedule = lambda *_args: (
+            observation,
+            ConsensusResult(confirmed_sources=("alerts_energy",)),
+            False,
+        )
+
+        schedule = parser._get_multi_source_schedule("cherkaska-oblast", 4, 2)
+
+        self.assertIsNotNone(schedule)
+        assert schedule is not None
+        last_interval = schedule.intervals[-1]
+        self.assertEqual(last_interval.start, time(22))
+        self.assertEqual(last_interval.end, time(0))
+        self.assertTrue(last_interval.ends_at_midnight)
+        self.assertEqual(
+            _canonical_day_intervals(schedule.intervals),
+            [(0, 1320, "on"), (1320, 1440, "off")],
+        )
+
+    def test_midnight_marker_with_non_midnight_end_remains_invalid(self) -> None:
+        malformed = ScheduleInterval(time(22), time(23, 59), "off", ends_at_midnight=True)
+        with self.assertRaisesRegex(ValueError, "Midnight marker requires an end time of 00:00"):
+            _canonical_day_intervals([malformed])
 
     def test_wrapped_interval_is_split_for_full_day_validation_and_state_lookup(self) -> None:
         intervals = _extract_group_intervals(

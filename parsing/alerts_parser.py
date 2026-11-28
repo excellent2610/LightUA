@@ -197,7 +197,7 @@ class AlertsParser:
             intervals = []
             for interval in observation.intervals:
                 start = time(hour=interval.start_minute // 60, minute=interval.start_minute % 60)
-                end = time(hour=23, minute=59) if interval.end_minute == 1440 else time(
+                end = time(0) if interval.end_minute == 1440 else time(
                     hour=interval.end_minute // 60, minute=interval.end_minute % 60
                 )
                 intervals.append(

@@ -164,7 +164,26 @@ class LightStateScheduler:
                 logger.exception("Unexpected check failure for profile=(%s, %s.%s)", region_slug, queue, subqueue)
                 return
 
-            schedule_json = self._schedule_fingerprint(schedule)
+            try:
+                schedule_json = self._schedule_fingerprint(schedule)
+            except (TypeError, ValueError):
+                invalid_intervals = [
+                    {
+                        "start": interval.start.isoformat(),
+                        "end": interval.end.isoformat(),
+                        "state": interval.state,
+                        "ends_at_midnight": interval.ends_at_midnight,
+                    }
+                    for interval in schedule.intervals
+                ]
+                logger.exception(
+                    "Invalid schedule intervals for profile=(%s, %s.%s): %s",
+                    region_slug,
+                    queue,
+                    subqueue,
+                    invalid_intervals,
+                )
+                return
             snapshot_json = self._schedule_snapshot(schedule, schedule_json)
             source_date = schedule.schedule_date
             observed_date = now.astimezone(KYIV_TZ).date()

@@ -685,6 +685,31 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(tomorrow[0].isoformat(), "2026-10-18T10:00:00+03:00")
 
+    async def test_midnight_ending_schedule_fingerprints_and_finds_2200_transition(self) -> None:
+        schedule = DaySchedule(
+            "region-a",
+            "region-a",
+            2,
+            1,
+            [
+                ScheduleInterval(time(0), time(22), "on"),
+                ScheduleInterval(time(22), time(0), "off", ends_at_midnight=True),
+            ],
+            schedule_date=date(2026, 10, 17),
+        )
+
+        fingerprint = self.scheduler._schedule_fingerprint(schedule)
+        transition = find_next_transition(
+            schedule,
+            datetime(2026, 10, 17, 21, 54, tzinfo=KYIV),
+        )
+
+        self.assertIn('"22:00","00:00","off"', fingerprint)
+        self.assertIsNotNone(transition)
+        assert transition is not None
+        self.assertEqual(transition[0], datetime(2026, 10, 17, 22, 0, tzinfo=KYIV))
+        self.assertEqual(transition[1], "outage")
+
     async def test_notification_failure_classification_and_retry_after(self) -> None:
         class TelegramRetryAfter(Exception):
             retry_after = 42
@@ -854,6 +879,61 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
 
         await self.scheduler._check_user(user, schedule, "on", at(9, 55, 5))
         self.assertEqual(len(self.bot.messages), 1)
+
+    async def test_2200_warning_is_sent_once_and_bad_profile_does_not_block_others(self) -> None:
+        bad_user = self.users[0]
+        good_user = self.users[2]
+        self.db.users = [bad_user, good_user]
+        bad_profile = (bad_user.region_slug, bad_user.queue, bad_user.subqueue)
+        good_profile = (good_user.region_slug, good_user.queue, good_user.subqueue)
+        self.parser.schedules[bad_profile] = DaySchedule(
+            bad_user.region_slug,
+            bad_user.region_name,
+            bad_user.queue,
+            bad_user.subqueue,
+            [ScheduleInterval(time(20), time(23, 59), "off", ends_at_midnight=True)],
+            schedule_date=date(2026, 10, 17),
+        )
+        good_schedule = DaySchedule(
+            good_user.region_slug,
+            good_user.region_name,
+            good_user.queue,
+            good_user.subqueue,
+            [
+                ScheduleInterval(time(0), time(22), "on"),
+                ScheduleInterval(time(22), time(0), "off", ends_at_midnight=True),
+            ],
+            schedule_date=date(2026, 10, 17),
+            fetched_at=datetime(2026, 10, 17, 21, 54, tzinfo=KYIV),
+            source_updated_at=datetime(2026, 10, 17, 21, 0, tzinfo=KYIV),
+        )
+        self.parser.schedules[good_profile] = good_schedule
+        self.db.states[good_user.telegram_id] = "on"
+
+        async def direct_to_thread(function, *args):
+            return function(*args)
+
+        async def run_at(moment: datetime) -> None:
+            with patch("bot.scheduler.asyncio.to_thread", new=direct_to_thread), patch(
+                "bot.scheduler.now_kyiv", return_value=moment
+            ):
+                await self.scheduler._check_once()
+
+        await run_at(datetime(2026, 10, 17, 21, 54, 50, tzinfo=KYIV))
+        self.assertFalse(any("За 5 хвилин" in str(m["text"]) for m in self.bot.messages))
+
+        warning_time = datetime(2026, 10, 17, 21, 55, 4, tzinfo=KYIV)
+        await run_at(warning_time)
+        warnings = [m for m in self.bot.messages if "За 5 хвилин" in str(m["text"])]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["chat_id"], good_user.telegram_id)
+        self.assertIn("Очікуваний час: 22:00", str(warnings[0]["text"]))
+        event_key = next(iter(self.db.final_events))
+
+        await run_at(warning_time + timedelta(seconds=1))
+        warnings = [m for m in self.bot.messages if "За 5 хвилин" in str(m["text"])]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(next(iter(self.db.final_events)), event_key)
 
     async def test_warning_survives_fetch_that_finishes_after_target(self) -> None:
         user = self.users[0]

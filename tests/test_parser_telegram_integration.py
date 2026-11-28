@@ -140,6 +140,50 @@ class StartRegionFallbackTests(unittest.TestCase):
 
 
 class NotifyParserIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notify_on_uses_2200_midnight_ending_interval(self) -> None:
+        kyiv = ZoneInfo("Europe/Kyiv")
+        now = datetime(2026, 10, 17, 21, 54, 30, tzinfo=kyiv)
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+            intervals=[
+                ScheduleInterval(time(0), time(22), "on"),
+                ScheduleInterval(time(22), time(0), "off", ends_at_midnight=True),
+            ],
+            schedule_date=now.date(),
+        )
+        parser = SimpleNamespace(get_schedule=Mock(return_value=schedule))
+        user = SimpleNamespace(
+            telegram_id=123,
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+        )
+        db = SimpleNamespace(
+            get_user=AsyncMock(return_value=user),
+            set_notifications=AsyncMock(return_value=True),
+        )
+        ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            bot=object(),
+            chat=SimpleNamespace(id=123),
+        )
+        with (
+            patch("handlers.notify.get_ad_manager", return_value=ad_manager),
+            patch("handlers.notify.now_kyiv", return_value=now),
+        ):
+            router = get_notify_router(db=db, parser=parser)
+            handler = router.message.handlers[1].callback
+            await handler(message)
+
+        text = ad_manager.send_with_ad.await_args.args[2]
+        self.assertIn("21:55 · ВІДКЛЮЧЕННЯ", text)
+        self.assertIn("Інтервал: 22:00 – 24:00", text)
+
     async def test_notify_on_queue_42_calculates_next_outage(self) -> None:
         today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
         schedule = DaySchedule(
