@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -8,6 +9,9 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
+
+
+logger = logging.getLogger(__name__)
 
 
 BASE_URL = "https://alerts.org.ua"
@@ -52,6 +56,35 @@ class Region:
     name: str
 
 
+STATIC_REGIONS = (
+    Region("vinnytcka-oblast", "Вінницька область"),
+    Region("volynska-oblast", "Волинська область"),
+    Region("dnipropetrovska-oblast", "Дніпропетровська область"),
+    Region("donetcka-oblast", "Донецька область"),
+    Region("zhytomyrska-oblast", "Житомирська область"),
+    Region("zakarpatska-oblast", "Закарпатська область"),
+    Region("zaporizka-oblast", "Запорізька область"),
+    Region("ivano-frankivska-oblast", "Івано-Франківська область"),
+    Region("kyivska-oblast", "Київська область"),
+    Region("kirovogradska-oblast", "Кіровоградська область"),
+    Region("luganska-oblast", "Луганська область"),
+    Region("lvivska-oblast", "Львівська область"),
+    Region("mykolaivska-oblast", "Миколаївська область"),
+    Region("odeska-oblast", "Одеська область"),
+    Region("poltavska-oblast", "Полтавська область"),
+    Region("rivnenska-oblast", "Рівненська область"),
+    Region("sumska-oblast", "Сумська область"),
+    Region("ternopilska-oblast", "Тернопільська область"),
+    Region("harkivska-oblast", "Харківська область"),
+    Region("hersonska-oblast", "Херсонська область"),
+    Region("hmelnitcka-oblast", "Хмельницька область"),
+    Region("cherkaska-oblast", "Черкаська область"),
+    Region("chernivetcka-oblast", "Чернівецька область"),
+    Region("chernigivska-oblast", "Чернігівська область"),
+)
+CITY_REGIONS = (Region("kyiv", "м. Київ"),)
+
+
 def fetch_regions(timeout_seconds: int = 15, force_refresh: bool = False) -> list[Region]:
     global _cache_payload
 
@@ -63,9 +96,10 @@ def fetch_regions(timeout_seconds: int = 15, force_refresh: bool = False) -> lis
 
     regions = _regions_from_homepage(timeout_seconds=timeout_seconds)
     if not regions:
-        regions = _regions_from_sitemaps(timeout_seconds=timeout_seconds)
-    if not regions:
-        raise RuntimeError("Не вдалося отримати список областей із alerts.org.ua")
+        logger.warning("Alerts.org.ua is unavailable; using independent configured region list")
+        regions = {region.slug: region for region in STATIC_REGIONS}
+    for region in CITY_REGIONS:
+        regions.setdefault(region.slug, region)
 
     ordered = sorted(regions.values(), key=lambda r: r.name.lower())
     with _cache_lock:

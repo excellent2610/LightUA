@@ -9,7 +9,6 @@ from aiogram import Router
 from aiogram.filters import Command, StateFilter
 from aiogram.types import Message
 
-from bot.config import load_settings
 from db.database import Database
 from parsing.alerts_parser import (
     AlertsParser,
@@ -90,7 +89,7 @@ def _build_notify_on_text(
     )
 
 
-def get_router(db: Database) -> Router:
+def get_router(db: Database, parser: AlertsParser) -> Router:
     router = Router(name="notify")
     ad_manager = get_ad_manager(db=db)
 
@@ -123,7 +122,7 @@ def get_router(db: Database) -> Router:
             await ad_manager.send_with_ad(
                 message.bot,
                 message.chat.id,
-                "Спочатку завершіть реєстрацію: /s",
+                "Спочатку завершіть реєстрацію: /start",
                 telegram_id=message.from_user.id,
             )
             return
@@ -138,14 +137,23 @@ def get_router(db: Database) -> Router:
             return
 
         try:
-            settings = load_settings()
-            parser = AlertsParser(timeout_seconds=settings.request_timeout_seconds)
             schedule = await asyncio.to_thread(
                 parser.get_schedule,
                 user.region_slug,
                 user.queue,
                 user.subqueue,
             )
+            if schedule.stale:
+                await ad_manager.send_with_ad(
+                    message.bot,
+                    message.chat.id,
+                    "🔔 Сповіщення увімкнено.\n"
+                    f"{user.region_name} · Черга {user.queue}.{user.subqueue}\n"
+                    "Актуальний графік тимчасово недоступний; найближче попередження "
+                    "неможливо підтвердити. Перевірте /graph пізніше.",
+                    telegram_id=user.telegram_id,
+                )
+                return
             schedule.region_name = user.region_name
             current_state = schedule.state_at(now_kyiv())
             full_graph_text = format_graph_message(schedule=schedule, current_state=current_state, now=now_kyiv())

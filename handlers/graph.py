@@ -34,6 +34,11 @@ def _build_compact_graph_messages(full_graph_text: str, current_state: object) -
     current_status_line: str | None = None
     green_ranges: list[str] = []
     red_ranges: list[str] = []
+    provenance = [
+        line for line in lines
+        if line.startswith(("📊 Джерело:", "✅ Підтверджено", "ℹ️ Дані з", "ℹ️ Джерело не надало",
+                            "⚠️ Джерела надають", "⚠️ Показано кешований"))
+    ]
 
     for line in lines:
         if not line:
@@ -74,7 +79,7 @@ def _build_compact_graph_messages(full_graph_text: str, current_state: object) -
         if not ranges:
             return None
         title = "🟢 СВІТЛО Є" if is_green else "🔴 ВІДКЛЮЧЕННЯ СВІТЛА"
-        return f"{title} ({profile_label})\n\n" + "\n".join(ranges) + "\n\nДжерело: alerts.org.ua"
+        return f"{title} ({profile_label})\n\n" + "\n".join(ranges)
 
     result = []
     green_message = build_message(True, green_ranges)
@@ -87,7 +92,10 @@ def _build_compact_graph_messages(full_graph_text: str, current_state: object) -
     if current_status_line is None:
         state_label = "СВІТЛО Є" if current_emoji == "🟢" else "ВІДКЛЮЧЕННЯ СВІТЛА"
         current_status_line = f"{current_emoji} {state_label} ({profile_label})"
-    result.append(f"Поточний стан: {current_status_line}\n\nДжерело: alerts.org.ua")
+    result.append(f"Поточний стан: {current_status_line}")
+    if provenance:
+        suffix = "\n\n" + "\n".join(provenance)
+        result = [text + suffix for text in result]
 
     return result
 
@@ -115,28 +123,12 @@ async def send_graph_for_user(
         return
 
     try:
-        try:
-            schedule = await asyncio.to_thread(
-                parser.get_schedule,
-                user.region_slug,
-                user.queue,
-                user.subqueue,
-            )
-        except RegionUnavailableError:
-            schedule = await asyncio.to_thread(
-                parser.get_cached_schedule,
-                user.region_slug,
-                user.queue,
-                user.subqueue,
-            )
-            if schedule is None:
-                raise
-            logger.warning(
-                "Using cached graph after source outage for profile=(%s, %s.%s)",
-                user.region_slug,
-                user.queue,
-                user.subqueue,
-            )
+        schedule = await asyncio.to_thread(
+            parser.get_schedule,
+            user.region_slug,
+            user.queue,
+            user.subqueue,
+        )
         schedule.region_name = user.region_name
         current_state = schedule.state_at(now_kyiv())
         full_graph_text = format_graph_message(schedule=schedule, current_state=current_state, now=now_kyiv())
@@ -159,20 +151,51 @@ async def send_graph_for_user(
             telegram_id=telegram_id,
         )
     except ScheduleNotFoundError:
-        await ad_manager.send_with_ad(
-            message.bot,
-            message.chat.id,
-            "ℹ️ На сьогодні графік для вибраної області/черги не знайдено.\n"
-            "Ймовірно, планові відключення не застосовуються або дані ще не опубліковані.",
-            telegram_id=telegram_id,
+        fallback = await asyncio.to_thread(
+            parser.get_cached_schedule,
+            user.region_slug,
+            user.queue,
+            user.subqueue,
         )
+        if fallback is not None:
+            fallback.region_name = user.region_name
+            current_state = fallback.state_at(now_kyiv())
+            text = format_graph_message(schedule=fallback, current_state=current_state, now=now_kyiv())
+            await ad_manager.send_with_ad(message.bot, message.chat.id, text, telegram_id=telegram_id)
+        else:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "ℹ️ На сьогодні графік для вибраної області/черги не знайдено.\n"
+                "Ймовірно, планові відключення не застосовуються або дані ще не опубліковані.",
+                telegram_id=telegram_id,
+            )
     except RegionUnavailableError:
-        await ad_manager.send_with_ad(
-            message.bot,
-            message.chat.id,
-            "⚠️ Сторінка області тимчасово недоступна. Спробуйте пізніше.",
-            telegram_id=telegram_id,
+        fallback = await asyncio.to_thread(
+            parser.get_cached_schedule,
+            user.region_slug,
+            user.queue,
+            user.subqueue,
         )
+        if fallback is not None:
+            if fallback.stale:
+                logger.warning(
+                    "Using cached graph after source outage for profile=(%s, %s.%s)",
+                    user.region_slug,
+                    user.queue,
+                    user.subqueue,
+                )
+            fallback.region_name = user.region_name
+            current_state = fallback.state_at(now_kyiv())
+            text = format_graph_message(schedule=fallback, current_state=current_state, now=now_kyiv())
+            await ad_manager.send_with_ad(message.bot, message.chat.id, text, telegram_id=telegram_id)
+        else:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "⚠️ Сторінка області тимчасово недоступна. Спробуйте пізніше.",
+                telegram_id=telegram_id,
+            )
     except Exception:
         logger.exception("Unexpected parser failure in /graph")
         await ad_manager.send_with_ad(

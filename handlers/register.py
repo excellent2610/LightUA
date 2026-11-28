@@ -76,7 +76,7 @@ async def begin_registration(
         await db.delete_last_state(telegram_id)
 
     try:
-        regions = await asyncio.to_thread(fetch_regions)
+        regions = await asyncio.to_thread(fetch_regions, timeout_seconds=5)
     except Exception:
         logger.exception("Failed to fetch regions from alerts.org.ua")
         await message.answer(
@@ -154,6 +154,13 @@ def get_router(db: Database, parser: AlertsParser | None = None) -> Router:
         region_name = region_map.get(slug)
         if region_name is None:
             await callback.answer("Невірний вибір області", show_alert=True)
+            return
+
+        if parser is not None and not parser.supports_region(slug):
+            await callback.answer(
+                "Для цієї області ще немає підтвердженого маршруту графіка.",
+                show_alert=True,
+            )
             return
 
         await state.update_data(region_slug=slug, region_name=region_name)
@@ -239,6 +246,15 @@ def get_router(db: Database, parser: AlertsParser | None = None) -> Router:
         if not region_slug or not region_name or queue is None:
             await state.clear()
             await message.answer("Стан реєстрації втрачено. Повторіть /start")
+            return
+
+        if parser is not None and not parser.supports_profile(
+            region_slug, int(queue), subqueue
+        ):
+            await message.answer(
+                "Для цієї області та черги немає підтвердженого маршруту. "
+                "Перевірте номер і спробуйте іншу чергу:"
+            )
             return
 
         telegram_id = message.from_user.id

@@ -52,6 +52,8 @@ class AlertsEnergyParser(SourceAdapter):
                 page_queue = (int(queue_match.group(1)), int(queue_match.group(2)))
         except (ValueError, IndexError):
             pass
+        if operator_id == "cherkaska-oblast-oblenergo":
+            operator_id = "cherkasyoblenergo"
 
         if not parts or parts[0] != target.region_slug:
             return make_observation(

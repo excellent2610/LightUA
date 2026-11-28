@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from datetime import datetime, time
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ from bs4 import BeautifulSoup
 
 from parsing.alerts_parser import (
     AlertsParser,
+    RegionUnavailableError,
     ScheduleNotFoundError,
     _collect_target_blocks,
     _covers_full_day,
@@ -21,9 +23,26 @@ from parsing.alerts_parser import (
     DaySchedule,
     ScheduleInterval,
 )
+from parsing.coverage import SOURCE_REGION_TARGETS
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def verified_legacy_route(region: str, *queues: str):
+    return patch.dict(
+        SOURCE_REGION_TARGETS,
+        {
+            region: {
+                "alerts_org": {
+                    "live_status": "valid",
+                    "operator_id": "test-operator",
+                    "queues": queues,
+                    "live_verified_queues": queues,
+                }
+            }
+        },
+    )
 
 
 class AlertsParserFixtureTests(unittest.TestCase):
@@ -43,6 +62,27 @@ class AlertsParserFixtureTests(unittest.TestCase):
         self.assertEqual(parser._session.get.call_count, 2)
         sleep.assert_called_once_with(0.5)
 
+    def test_http_429_is_not_retried(self) -> None:
+        parser = AlertsParser()
+        response = Mock()
+        response.status_code = 429
+        response.raise_for_status.side_effect = requests.HTTPError(
+            "rate limited", response=response
+        )
+        parser._session.get = Mock(return_value=response)
+
+        try:
+            with patch("parsing.alerts_parser.sleep") as sleep:
+                with self.assertRaises(RegionUnavailableError):
+                    parser._fetch_url("https://alerts.org.ua/kyiv/")
+
+            parser._session.get.assert_called_once_with(
+                "https://alerts.org.ua/kyiv/", timeout=15
+            )
+            sleep.assert_not_called()
+        finally:
+            parser.close()
+
     def test_successful_page_is_cached_for_repeat_requests(self) -> None:
         parser = AlertsParser()
         response = Mock()
@@ -58,18 +98,90 @@ class AlertsParserFixtureTests(unittest.TestCase):
     def test_same_day_schedule_is_available_as_stale_fallback(self) -> None:
         parser = AlertsParser()
         today = datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y")
+        parser._get_multi_source_schedule = lambda *_args: None
         parser._fetch_url = lambda _url: (
             f"<title>Черкаська область графік {today}</title>"
             "<b>Група 1</b><div>00:00 - 24:00 ON</div>"
         )
 
-        schedule = parser.get_schedule("cherkaska-oblast", 1, 1)
+        with verified_legacy_route("cherkaska-oblast", "1.1"):
+            schedule = parser.get_schedule("cherkaska-oblast", 1, 1)
         cached = parser.get_cached_schedule("cherkaska-oblast", 1, 1)
 
         self.assertIsNotNone(cached)
         self.assertFalse(schedule.stale)
         self.assertTrue(cached.stale)
         self.assertEqual(cached.schedule_date, schedule.schedule_date)
+
+    def test_empty_region_is_rejected_before_any_source_request(self) -> None:
+        parser = AlertsParser()
+        try:
+            with patch.object(parser, "_fetch_url") as fetch:
+                with self.assertRaises(RegionUnavailableError):
+                    parser.get_schedule("", 4, 2)
+            fetch.assert_not_called()
+        finally:
+            parser.close()
+
+    def test_unknown_region_does_not_bypass_configured_manager(self) -> None:
+        parser = AlertsParser()
+        try:
+            with patch.object(parser, "_fetch_url") as fetch:
+                with self.assertRaises(RegionUnavailableError):
+                    parser.get_schedule("made-up-region", 4, 2)
+            fetch.assert_not_called()
+        finally:
+            parser.close()
+
+    def test_legacy_fallback_requires_a_verified_operator_and_queue(self) -> None:
+        parser = AlertsParser()
+        try:
+            parser._get_multi_source_schedule = lambda *_args: None
+            with patch.object(parser, "_fetch_url") as fetch:
+                with self.assertRaises(RegionUnavailableError):
+                    parser.get_schedule("kyiv", 1, 1)
+            fetch.assert_not_called()
+        finally:
+            parser.close()
+
+    def test_disabling_all_configured_sources_skips_legacy_network_fallback(self) -> None:
+        parser = AlertsParser()
+        manager = parser._multi_source_manager
+        manager.config = replace(
+            manager.config,
+            parsers={
+                source: {**item, "enabled": False}
+                for source, item in manager.config.parsers.items()
+            },
+        )
+        try:
+            with (
+                patch.object(manager, "fetch_schedule", return_value=(None, Mock(), False)),
+                patch.object(parser, "_fetch_url") as fetch,
+            ):
+                with self.assertRaises(RegionUnavailableError):
+                    parser.get_schedule("cherkaska-oblast", 4, 2)
+            fetch.assert_not_called()
+        finally:
+            parser.close()
+
+    def test_disabling_parser_system_skips_legacy_network_fallback(self) -> None:
+        parser = AlertsParser()
+        parser._multi_source_manager.config = replace(
+            parser._multi_source_manager.config,
+            enabled=False,
+        )
+        try:
+            with (
+                patch.object(parser._multi_source_manager, "fetch_schedule",
+                             return_value=(None, Mock(), False)),
+                patch.object(parser, "_fetch_url") as fetch,
+            ):
+                with self.assertRaises(RegionUnavailableError):
+                    parser.get_schedule("cherkaska-oblast", 4, 2)
+            fetch.assert_not_called()
+        finally:
+            parser.close()
 
     def test_current_real_page_parses_flat_group_1_and_group_2(self) -> None:
         soup, text = self._read("kyiv-current.html")
@@ -150,11 +262,14 @@ class AlertsParserFixtureTests(unittest.TestCase):
         self.assertEqual(schedule.state_at(datetime(2026, 10, 18, 2, 0, tzinfo=ZoneInfo("Europe/Kyiv"))), "on")
 
         parser = AlertsParser()
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y")
+        parser._get_multi_source_schedule = lambda *_args: None
         parser._fetch_url = lambda _url: (
-            "<title>Графік 17.10.2026</title><b>Група 1</b>"
+            f"<title>Графік {today}</title><b>Група 1</b>"
             "<div>22:00 - 02:00 OFF</div><div>02:00 - 22:00 ON</div>"
         )
-        parsed_schedule = parser.get_schedule("kyiv", 1, 1)
+        with verified_legacy_route("kyiv", "1.1"):
+            parsed_schedule = parser.get_schedule("kyiv", 1, 1)
         self.assertTrue(_covers_full_day(parsed_schedule.intervals))
 
     def test_wrapped_intervals_do_not_make_incomplete_or_ambiguous_days_valid(self) -> None:
@@ -193,16 +308,19 @@ class AlertsParserFixtureTests(unittest.TestCase):
         self.assertFalse(_covers_full_day(missing_passed_interval))
 
         parser = AlertsParser()
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y")
+        parser._get_multi_source_schedule = lambda *_args: None
         parser._fetch_url = lambda _url: (
-            "<title>Графік 18.10.2026</title>"
+            f"<title>Графік {today}</title>"
             "<b>Група 4.2</b>"
             "<div>00:00 - 06:00 ON</div>"
             "<div>08:00 - 16:00 ON</div>"
             "<div>16:00 - 20:00 OFF</div>"
             "<div>20:00 - 24:00 ON</div>"
         )
-        with self.assertRaises(ScheduleNotFoundError):
-            parser.get_schedule("cherkasy", 4, 2)
+        with verified_legacy_route("cherkaska-oblast", "4.2"):
+            with self.assertRaises(ScheduleNotFoundError):
+                parser.get_schedule("cherkaska-oblast", 4, 2)
 
     def test_invalid_or_missing_dates_are_not_invented(self) -> None:
         soup = BeautifulSoup("<title>Графік</title><h1>Графік, 31.02.2026</h1>", "html.parser")
@@ -210,17 +328,21 @@ class AlertsParserFixtureTests(unittest.TestCase):
 
     def test_only_explicit_source_text_confirms_an_empty_schedule(self) -> None:
         parser = AlertsParser()
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y")
+        parser._get_multi_source_schedule = lambda *_args: None
         parser._fetch_url = lambda _url: (
-            "<title>Графік 17.10.2026</title><h1>Графік на 17.10.2026</h1>"
+            f"<title>Графік {today}</title><h1>Графік на {today}</h1>"
             "<p>Сьогодні відключень не буде</p>"
         )
-        schedule = parser.get_schedule("kyiv", 1, 1)
+        with verified_legacy_route("kyiv", "1.1"):
+            schedule = parser.get_schedule("kyiv", 1, 1)
         self.assertEqual(schedule.intervals, [])
         self.assertTrue(schedule.confirmed_empty)
 
-        parser._fetch_url = lambda _url: "<title>Графік 17.10.2026</title><h1>Графік</h1>"
-        with self.assertRaises(ScheduleNotFoundError):
-            parser.get_schedule("kyiv", 1, 1)
+        parser._fetch_url = lambda _url: f"<title>Графік {today}</title><h1>Графік</h1>"
+        with verified_legacy_route("kyiv", "1.1"):
+            with self.assertRaises(ScheduleNotFoundError):
+                parser.get_schedule("kyiv", 1, 1)
 
 
 if __name__ == "__main__":

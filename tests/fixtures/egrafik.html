@@ -1,0 +1,1508 @@
+<!DOCTYPE html>
+<html lang="uk-UA">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="robots" content="index, follow">
+
+    <title>Графік відключень світла у Черкаській області сьогодні — Є-Графік</title>
+    <meta name="description" content="Актуальний графік відключень світла у Черкаській області. Дізнайтесь години вимкнення електроенергії на сервісі Є-Графік.">
+
+    <meta property="og:title" content="Графік відключень світла у Черкаській області сьогодні — Є-Графік">
+    <meta property="og:description" content="Актуальний графік відключень світла у Черкаській області. Перевіряйте години вимкнень електроенергії онлайн.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Є-Графік">
+    <meta property="og:url" content="https://e-grafik.pp.ua/grafik/cherkaska-oblast/">
+        <meta property="og:image" content="https://e-grafik.pp.ua/assets/og-images/cherkaska-oblast.png">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Графік відключень світла у Черкаській області сьогодні — Є-Графік">
+        <meta property="og:locale" content="uk_UA">
+
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Графік відключень світла у Черкаській області — Є-Графік">
+    <meta name="twitter:description" content="Зручний пошук графіків відключень світла у Черкаській області.">
+        <meta name="twitter:image" content="https://e-grafik.pp.ua/assets/og-images/cherkaska-oblast.png">
+    <meta name="twitter:image:alt" content="Графік відключень світла у Черкаській області сьогодні — Є-Графік">
+
+    <link rel="icon" type="image/png" href="/assets/index/icons/favicon-96x96.png" sizes="96x96">
+    <link rel="icon" type="image/svg+xml" href="/assets/index/icons/favicon.svg">
+    <link rel="shortcut icon" href="/assets/index/icons/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/index/icons/apple-touch-icon.png">
+
+    <link rel="manifest" href="site.webmanifest">
+
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+
+        <!-- Google tag (gtag.js) -->
+        <script async src="https://www.googletagmanager.com/gtag/js?id=G-MVV32DCL1G"></script>
+    <script>
+window.dataLayer = window.dataLayer || [];
+function gtag() {
+  dataLayer.push(arguments);
+}
+gtag("js", new Date());
+gtag("config", "G-MVV32DCL1G");
+</script>
+
+    <style>
+    :root {
+        --primary-top: #fef035;
+        --primary-bottom: #e6d200;
+        --accent: #FF9800;
+        --danger: #e74c3c;
+        --success: #2ecc71;
+        --bg-color: #dce4ee;
+        --text: #2c3e50;
+    }
+
+    body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background-color: var(--bg-color);
+        color: var(--text);
+        margin: 0;
+        padding-top: 60px;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        position: relative;
+        min-height: 100vh;
+    }
+
+    body::before {
+        content: "";
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        z-index: -1;
+        background-image: url("/assets/bg-pattern.svg");
+        background-repeat: repeat;
+        background-size: 200px;
+        opacity: 0.4;
+        image-rendering: -webkit-optimize-contrast;
+        pointer-events: none;
+    }
+
+    .header {
+        background: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom));
+        color: #1a1a1a;
+        padding: 15px;
+        position: fixed;
+        top: 0;
+        width: 100%;
+        height: 60px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        z-index: 1000;
+        box-shadow: 0 3px 8px rgba(0,0,0,0.15), inset 0 1px 1px rgba(255,255,255,0.8);
+        border-bottom: 1px solid #c9b400;
+        box-sizing: border-box;
+        text-shadow: 0 1px 0 rgba(255,255,255,0.4);
+    }
+    .header-title { font-weight: 700; font-size: 19px; letter-spacing: 0.5px; }
+    .icon-btn { font-size: 22px; padding: 10px; cursor: pointer; color: #1a1a1a; transition: transform 0.1s; }
+    .icon-btn:active { transform: scale(0.9); }
+
+    .sidebar { position: fixed; left: -100%; top: 0; width: 85%; max-width: 320px; height: 100%; background: linear-gradient(to bottom, #ffffff, #dce4ee); z-index: 2000; transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1); box-shadow: 4px 0 25px rgba(0,0,0,0.15); overflow-y: auto; display: flex; flex-direction: column; }
+    .sidebar.active { left: 0; }
+    .sidebar-header { padding: 20px; background: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom)); border-bottom: 1px solid #c9b400; box-shadow: inset 0 1px 1px rgba(255,255,255,0.8); color: #1a1a1a; display: flex; align-items: center; justify-content: space-between; font-weight: bold; text-shadow: 0 1px 0 rgba(255,255,255,0.4); }
+    .sidebar-content { padding: 20px; flex: 1; }
+
+    .sidebar-back-link {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 15px 0;
+        margin-top: 5px;
+        margin-bottom: 10px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #718096;
+        text-decoration: none;
+        transition: color 0.2s;
+    }
+
+    .sidebar-back-link:active {
+        color: #2d3748;
+    }
+
+    .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.6); z-index: 1500; opacity: 0; pointer-events: none; transition: 0.3s; backdrop-filter: blur(2px); }
+    .overlay.active { opacity: 1; pointer-events: auto; }
+
+    .setting-group { margin-bottom: 25px; border-bottom: 1px solid #e1e8f0; padding-bottom: 15px; }
+    .setting-group label { display: block; margin-bottom: 8px; font-weight: 600; color: #4a5568; font-size: 14px; }
+
+    select, input[type="number"], input[type="time"], input[type="text"] { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 16px; background: #fff; box-shadow: inset 0 2px 4px rgba(0,0,0,0.02); box-sizing: border-box; outline: none; transition: border-color 0.2s; }
+    select:focus, input[type="text"]:focus { border-color: #a0aec0; }
+
+    select#queueSelect {
+        background: linear-gradient(to bottom, #ffffff, #f1f5f9);
+        border: 1px solid #cbd5e1;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 2px 4px rgba(0,0,0,0.05);
+        font-weight: 600;
+        color: #2d3748;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+    select#queueSelect:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(255, 152, 0, 0.2);
+    }
+
+    .yellow-star { color: #f39c12; text-shadow: 0 1px 0 rgba(255,255,255,0.5); }
+
+    .tools-section { margin-top: 15px; border-bottom: 1px solid #e1e8f0; padding-bottom: 5px; margin-bottom: 5px; }
+    .products-section { margin-top: 0; }
+
+    .products-header { display: flex; justify-content: space-between; align-items: center; cursor: pointer; padding: 6px 10px; border-radius: 8px; transition: background 0.2s, box-shadow 0.2s; background: linear-gradient(to bottom, #ffffff, #f1f5f9); border: 1px solid #cbd5e1; box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 2px 4px rgba(0,0,0,0.05); }
+    .products-header:active { box-shadow: inset 0 2px 4px rgba(0,0,0,0.1); transform: translateY(1px); }
+	.products-header .section-title { color: #718096 !important; font-weight: 700; letter-spacing: 0.4px; font-size: 13px; margin-bottom: 0; padding-left: 0; text-shadow: 0 1px 0 #fff; }
+    .products-header .arrow-icon { color: #718096 !important; opacity: 0.85; }
+
+    .arrow-icon { font-size: 14px; color: #a0aec0; transition: transform 0.3s ease; }
+    .products-header.active .arrow-icon { transform: rotate(180deg); }
+
+    .products-dropdown { max-height: 0; overflow: hidden; transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s; opacity: 0; }
+    .products-dropdown.open { max-height: 500px; opacity: 1; margin-top: 10px; }
+
+    .product-item {
+        display: flex;
+        align-items: center;
+        padding: 12px;
+        margin-bottom: 10px;
+        background: linear-gradient(to bottom, #ffffff, #f1f5f9);
+        border: 1px solid #cbd5e1;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 2px 4px rgba(0,0,0,0.05);
+        border-radius: 12px;
+        text-decoration: none;
+        color: var(--text);
+        transition: all 0.2s;
+        cursor: pointer;
+    }
+    .product-item:active {
+        background: linear-gradient(to bottom, #f1f5f9, #ffffff);
+        box-shadow: inset 0 2px 4px rgba(0,0,0,0.05);
+        transform: translateY(1px);
+    }
+    .product-item i { width: 35px; font-size: 20px; text-align: center; margin-right: 5px; text-shadow: 0 1px 1px rgba(255,255,255,0.8); }
+
+    .product-info { display: flex; flex-direction: column; }
+    .product-name { font-weight: 600; font-size: 14px; color: #2d3748; }
+    .product-desc { font-size: 11px; color: #718096; margin-top: 2px; }
+
+    .product-item.telegram i { color: #24A1DE; }
+    .product-item.email i { color: #e74c3c; }
+    .product-item.mobile-screen i { color: #718096; }
+    .product-item.camera i { color: #9b59b6; }
+    .product-item.share i { color: #3498db; }
+    .product-item.calc i { color: #ff9800; }
+    .product-item.news i { color: #1a73e8; }
+    .product-item.install i { color: #2ecc71; }
+
+    .install-modal-overlay {
+        display: none;
+        position: fixed;
+        top: 0; left: 0; width: 100%; height: 100%;
+        background: rgba(15, 23, 42, 0.6);
+        z-index: 3000;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        box-sizing: border-box;
+        backdrop-filter: blur(2px);
+    }
+
+    .install-modal-overlay.active {
+        display: flex;
+    }
+
+    .install-modal {
+        background: #fff;
+        border-radius: 16px;
+        max-width: 360px;
+        width: 100%;
+        padding: 22px;
+        box-shadow: 0 12px 40px rgba(0,0,0,0.25);
+        box-sizing: border-box;
+    }
+
+    .install-modal-title {
+        font-size: 18px;
+        font-weight: 800;
+        margin-bottom: 12px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #2d3748;
+    }
+
+    .install-modal-steps {
+        font-size: 14px;
+        color: var(--text);
+        line-height: 1.6;
+        margin: 0 0 18px 0;
+        padding-left: 20px;
+    }
+
+    .install-modal-steps li {
+        margin-bottom: 6px;
+    }
+
+    .install-modal-close {
+        width: 100%;
+        padding: 12px;
+        border: none;
+        border-radius: 10px;
+        background: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom));
+        font-weight: 700;
+        font-size: 14px;
+        color: #1a1a1a;
+        cursor: pointer;
+    }
+
+    #shareOverlay { z-index: 4500; }
+    #shareModal { max-height: 90vh; overflow-y: auto; box-sizing: border-box; }
+    .share-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+        gap: 10px;
+        margin-bottom: 4px;
+    }
+    .share-option {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 14px 4px;
+        border-radius: 12px;
+        border: 1px solid #cbd5e1;
+        background: linear-gradient(to bottom, #ffffff, #f1f5f9);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,1), 0 2px 4px rgba(0,0,0,0.05);
+        cursor: pointer;
+        color: #2d3748;
+        font-size: 12px;
+        font-weight: 600;
+        text-decoration: none;
+        text-shadow: 0 1px 0 #fff;
+        min-width: 0;
+        text-align: center;
+        overflow-wrap: anywhere;
+        transition: background 0.2s, box-shadow 0.2s, transform 0.1s;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .share-option:active {
+        background: linear-gradient(to bottom, #f1f5f9, #ffffff);
+        box-shadow: inset 0 2px 4px rgba(0,0,0,0.05);
+        transform: translateY(1px) scale(0.97);
+    }
+    .share-option i { font-size: 26px; text-shadow: 0 1px 1px rgba(255,255,255,0.8); }
+    .share-option.viber i { color: #7360f2; }
+    .share-option.telegram i { color: #24A1DE; }
+    .share-option.whatsapp i { color: #25D366; }
+    .share-option.facebook i { color: #1877f2; }
+    .share-option.x i { color: #000; }
+    .share-option.email i { color: #e74c3c; }
+    .share-option.copy i { color: #718096; }
+    .share-option.more i { color: #ff9800; }
+
+    .section-title { font-size: 12px; font-weight: 700; color: #718096; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; padding-left: 5px; text-shadow: 0 1px 0 #fff; }
+
+    .container { padding: 15px; padding-bottom: 100px; }
+
+    .tabs { display: flex; background: #e2e8f0; border-radius: 10px; padding: 5px; margin-bottom: 15px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.05), 0 1px 0 rgba(255,255,255,0.8); border: 1px solid #cbd5e1; }
+    .tab-btn { flex: 1; padding: 10px; border: none; background: transparent; border-radius: 8px; font-weight: 600; color: #718096; transition: 0.2s; text-shadow: 0 1px 0 #fff; }
+    .tab-btn.active {
+        background: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom));
+        color: #1a1a1a;
+        box-shadow: 0 2px 5px rgba(0,0,0,0.15), inset 0 1px 1px rgba(255,255,255,0.8);
+        border: 1px solid #c9b400;
+        text-shadow: 0 1px 0 rgba(255,255,255,0.4);
+    }
+
+    .card {
+        background: linear-gradient(180deg, #FFFFFF 0%, #F2F2F2 100%);
+        border-radius: 12px;
+        padding: 16px;
+        margin-bottom: 12px;
+        border: 1px solid rgba(0, 0, 0, 0.08);
+        position: relative;
+        overflow: hidden;
+        transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        box-shadow:
+            0 1px 2px rgba(0, 0, 0, 0.05),
+            0 8px 16px rgba(0, 0, 0, 0.03),
+            inset 0 1px 0 #FFFFFF;
+    }
+    .card:active {
+        transform: scale(0.985);
+        box-shadow:
+            0 2px 4px rgba(0, 0, 0, 0.05),
+            inset 0 1px 2px rgba(0, 0, 0, 0.1);
+    }
+    .my-queue .card {
+        background: linear-gradient(180deg, #FFFFFF 0%, #F0FDF4 100%);
+        border-left: 6px solid var(--success);
+        border-color: rgba(46, 204, 113, 0.2);
+        box-shadow:
+            0 1px 2px rgba(46, 204, 113, 0.1),
+            0 10px 20px rgba(46, 204, 113, 0.05),
+            inset 0 1px 0 #FFFFFF;
+    }
+    .pinned .card {
+        background: linear-gradient(180deg, #FFFFFF 0%, #FFFBEB 100%);
+        border-left: 6px solid var(--accent);
+        border-color: rgba(255, 152, 0, 0.2);
+        box-shadow:
+            0 1px 2px rgba(255, 152, 0, 0.1),
+            0 10px 20px rgba(255, 152, 0, 0.05),
+            inset 0 1px 0 #FFFFFF;
+    }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .queue-name { font-weight: 700; font-size: 15px; color: #2d3748; display: flex; align-items: center; gap: 6px; }
+
+    .custom-name-label {
+        font-weight: 600;
+        font-size: 11px;
+        color: #64748b;
+        background: #FFFFFF;
+        padding: 2px 8px;
+        border-radius: 20px;
+        border: 1px solid rgba(0,0,0,0.05);
+        box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+    }
+    .queue-actions { display: flex; align-items: center; gap: 8px; }
+    .pin-btn { color: #cbd5e1; cursor: pointer; font-size: 17px; transition: color 0.2s, transform 0.2s; padding: 5px; text-shadow: 0 1px 0 #fff; }
+    .pin-btn.active { color: var(--accent); }
+    .pin-btn:active { transform: scale(1.2); }
+
+    .outage-time { color: #2d3748; }
+
+    .time-row {
+        display: block; width: 100%; margin-bottom: 8px; padding: 8px 12px; border-radius: 8px;
+        font-size: 14px; font-weight: 600; box-sizing: border-box; color: #991b1b;
+        background: #FFFFFF;
+        border: 1px solid rgba(231, 76, 60, 0.15);
+        border-left: 4px solid var(--danger);
+        box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+    }
+    .time-row:last-child { margin-bottom: 0; }
+
+    .no-outage {
+        font-weight: 600; padding: 8px 12px; border-radius: 8px; display: block; font-size: 14px; color: #166534;
+        background: #FFFFFF;
+        border: 1px solid rgba(46, 204, 113, 0.15);
+        border-left: 4px solid var(--success);
+        box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+    }
+
+    .live-status { background: linear-gradient(to bottom, #2d3748, #1a202c); color: white; padding: 15px; border-radius: 12px; margin-bottom: 18px; text-align: center; box-shadow: 0 4px 10px rgba(0,0,0,0.15), inset 0 1px 1px rgba(255,255,255,0.2); border: 1px solid #4a5568; }
+    .live-icon { font-size: 26px; margin-bottom: 6px; text-shadow: 0 2px 4px rgba(0,0,0,0.3); }
+    .live-text { font-size: 17px; font-weight: 800; letter-spacing: 0.5px; }
+    .live-sub { font-size: 13px; opacity: 0.9; margin-top: 4px; font-weight: 500; }
+
+    .btn { width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 10px; transition: 0.2s; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+    .btn-primary {
+        background: linear-gradient(to bottom, var(--primary-top), var(--primary-bottom));
+        color: #1a1a1a;
+        border: 1px solid #c9b400;
+        box-shadow: 0 3px 6px rgba(0,0,0,0.15), inset 0 1px 1px rgba(255,255,255,0.8);
+        text-shadow: 0 1px 0 rgba(255,255,255,0.4);
+    }
+    .btn:active { transform: translateY(2px); box-shadow: inset 0 2px 4px rgba(0,0,0,0.1); }
+
+    .hidden { display: none !important; }
+    .status-bar { font-size: 12px; color: #718096; text-align: center; margin-top: 15px; text-shadow: 0 1px 0 #fff; font-weight: 500; }
+
+    .toast {
+        position: fixed;
+        bottom: 80px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: linear-gradient(to bottom, #2d3748, #1a202c);
+        color: white;
+        padding: 8px 16px;
+        border-radius: 10px;
+        z-index: 9999;
+        box-shadow: 0 8px 20px rgba(0,0,0,0.3), inset 0 1px 1px rgba(255,255,255,0.15);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        transition: opacity 0.3s, transform 0.3s;
+        border: 1px solid #4a5568;
+    }
+
+    .update-modal { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 85%; max-width: 400px; background: linear-gradient(to bottom, #ffffff, #f8fafc); border-radius: 20px; padding: 25px; z-index: 5000; display: none; box-shadow: 0 15px 35px rgba(0,0,0,0.2), inset 0 1px 0 #fff; border: 1px solid #e2e8f0; }
+    .update-modal.active { display: block; }
+    .update-title { font-size: 20px; font-weight: 800; margin-bottom: 10px; color: #2d3748; }
+    .input-helper { font-size: 12px; color: #a0aec0; margin-top: 6px; text-align: right; }
+
+    .context-menu { position: absolute; background: linear-gradient(to bottom, #ffffff, #fdfdfd); border-radius: 12px; box-shadow: 0 8px 25px rgba(0,0,0,0.15), inset 0 1px 0 #fff; border: 1px solid #e2e8f0; z-index: 10000; display: none; overflow: hidden; min-width: 190px; padding: 6px 0; }
+    .context-menu.active { display: block; animation: fadeIn 0.15s cubic-bezier(0.4, 0, 0.2, 1); }
+    .context-menu-item { padding: 12px 18px; cursor: pointer; font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 12px; transition: background 0.1s; color: #2d3748; -webkit-tap-highlight-color: rgba(0,0,0,0.05); }
+    .context-menu-item:active { background: #edf2f7; box-shadow: inset 0 1px 3px rgba(0,0,0,0.05); }
+    .context-menu-item i { width: 20px; text-align: center; color: #718096; font-size: 16px; text-shadow: 0 1px 0 #fff; }
+    @keyframes fadeIn { from { opacity: 0; transform: scale(0.95) translateY(-5px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+
+    .status-card {
+        text-align: center;
+        padding: 40px 20px;
+        background: linear-gradient(to bottom, #ffffff, #f8fafc);
+        border-radius: 12px;
+        margin-top: 10px;
+        box-shadow: 0 4px 10px rgba(0,0,0,0.05), inset 0 1px 0 #fff;
+        border: 1px solid #e2e8f0;
+    }
+    .status-icon {
+        font-size: 54px;
+        margin-bottom: 18px;
+        text-shadow: 0 3px 6px rgba(0,0,0,0.1);
+    }
+    .status-title {
+        font-size: 19px;
+        font-weight: 800;
+        margin-bottom: 12px;
+        color: #2d3748;
+    }
+    .status-desc {
+        font-size: 14px;
+        color: #718096;
+        line-height: 1.6;
+        max-width: 320px;
+        margin: 0 auto;
+    }
+
+    .loader-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 4000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        box-sizing: border-box;
+        background: rgba(15, 23, 42, 0.6);
+        -webkit-backdrop-filter: blur(4px);
+        backdrop-filter: blur(4px);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.3s;
+    }
+    .loader-overlay.active {
+        opacity: 1;
+        pointer-events: auto;
+    }
+    .loader-card {
+        display: flex;
+        align-items: center;
+        gap: clamp(12px, 4vw, 18px);
+        width: 100%;
+        max-width: 340px;
+        box-sizing: border-box;
+        padding: clamp(16px, 5vw, 25px);
+        background: linear-gradient(to bottom, #f1f5f9 0%, #dce4ee 100%);
+        border: 1px solid #b8c4d4;
+        border-radius: 20px;
+        box-shadow:
+            0 2px 4px rgba(0, 0, 0, 0.1),
+            0 15px 35px rgba(0, 0, 0, 0.3),
+            inset 0 1px 0 rgba(255, 255, 255, 0.9),
+            inset 0 -2px 6px rgba(0, 0, 0, 0.06);
+        transform: scale(0.94) translateY(8px);
+        transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .loader-overlay.active .loader-card {
+        transform: scale(1) translateY(0);
+    }
+
+    .loader-spinner {
+        flex: 0 0 auto;
+        width: clamp(44px, 15vw, 62px);
+        height: clamp(44px, 15vw, 62px);
+        filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.22));
+    }
+    .loader-spinner svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+    }
+    .loader-spinner .loader-arc {
+        transform-origin: 28px 28px;
+        animation: loaderSpin 1s linear infinite;
+    }
+
+    .loader-info {
+        min-width: 0;
+    }
+    .loader-title {
+        font-size: clamp(17px, 5.2vw, 20px);
+        font-weight: 800;
+        letter-spacing: 0.3px;
+        margin-bottom: 4px;
+        overflow-wrap: anywhere;
+        color: #2d3748;
+        text-shadow: 0 1px 0 #fff, 0 2px 2px rgba(0, 0, 0, 0.15);
+    }
+    .loader-desc {
+        font-size: 14px;
+        font-weight: 500;
+        color: #4a5568;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+        text-shadow: 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+
+    @media (max-width: 300px) {
+        .loader-overlay { padding: 12px; }
+        .loader-card {
+            flex-direction: column;
+            text-align: center;
+            gap: 12px;
+        }
+        .loader-desc { font-size: 13px; }
+    }
+    @media (max-height: 320px) {
+        .loader-card { padding: 14px 18px; }
+        .loader-spinner { width: 40px; height: 40px; }
+        .loader-title { font-size: 16px; margin-bottom: 2px; }
+        .loader-desc { font-size: 12px; }
+    }
+
+    @keyframes loaderSpin {
+        to { transform: rotate(360deg); }
+    }
+    </style>
+</head>
+<body>
+
+<div class="loader-overlay" id="loaderOverlay">
+    <div class="loader-card">
+        <div class="loader-spinner">
+            <svg viewBox="0 0 56 56" aria-hidden="true">
+                <defs>
+                    <linearGradient id="loaderGrad" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0" stop-color="#fef035"/>
+                        <stop offset="1" stop-color="#e6d200"/>
+                    </linearGradient>
+                </defs>
+                <circle cx="28" cy="28" r="23" fill="none" stroke="#aebacb" stroke-width="5.5" opacity="0.6"/>
+                <g class="loader-arc">
+                    <circle cx="28" cy="28" r="23" fill="none" stroke="url(#loaderGrad)" stroke-width="5.5"
+                            stroke-linecap="round" stroke-dasharray="64 81"/>
+                    <circle cx="28" cy="28" r="24.6" fill="none" stroke="#fff" stroke-opacity="0.22" stroke-width="1.4"
+                            stroke-linecap="round" stroke-dasharray="56 89"/>
+                </g>
+            </svg>
+        </div>
+        <div class="loader-info">
+            <div class="loader-title">Оновлення</div>
+            <div class="loader-desc">Завантажуємо актуальні графіки...</div>
+        </div>
+    </div>
+</div>
+
+<div id="customContextMenu" class="context-menu">
+    <div class="context-menu-item" id="ctxRename">
+        <i class="fas fa-pen"></i> Перейменувати
+    </div>
+    <div class="context-menu-item" id="ctxPin">
+        <i class="fas fa-thumbtack"></i> <span id="ctxPinText">Закріпити</span>
+    </div>
+    <div class="context-menu-item" id="ctxSaveImg">
+        <i class="fas fa-camera"></i> Зберегти картинкою
+    </div>
+</div>
+
+<div class="overlay" id="renameOverlay" onclick="closeRenameModal()"></div>
+<div class="update-modal" id="renameModal">
+    <div class="update-title">Перейменувати</div>
+    <div style="font-size: 14px; color: #4a5568; margin-bottom: 15px;">Введіть свою назву для черги <span id="renameTargetName" style="font-weight:800; color:#2d3748;"></span>:</div>
+
+    <input type="text" id="renameInput" maxlength="25" placeholder="Наприклад: Дім">
+    <div class="input-helper">Макс. 25 символів</div>
+
+    <div style="display: flex; gap: 10px; margin-top: 25px;">
+        <button class="btn" style="background: linear-gradient(to bottom, #ffffff, #edf2f7); border: 1px solid #cbd5e1; margin-top:0; color: #4a5568;" onclick="closeRenameModal()">Скасувати</button>
+        <button class="btn btn-primary" style="margin-top:0;" onclick="saveCustomName()">Зберегти</button>
+    </div>
+</div>
+
+<div class="header">
+    <div class="icon-btn" onclick="toggleMenu()"><i class="fas fa-bars"></i></div>
+    <div class="header-title">Черкаська область</div>
+    <div class="icon-btn" onclick="refreshPage()"><i class="fas fa-sync-alt"></i></div>
+</div>
+
+<div class="overlay" id="overlay" onclick="toggleMenu()"></div>
+
+<div class="install-modal-overlay" id="installModalOverlay" onclick="if(event.target===this) closeInstallModal()">
+    <div class="install-modal">
+        <div class="install-modal-title"><i class="fa-solid fa-mobile-screen-button"></i> <span id="installModalHeading">Встановлення на пристрій</span></div>
+        <ol class="install-modal-steps" id="installModalSteps"></ol>
+        <button type="button" class="install-modal-close" onclick="closeInstallModal()">Зрозуміло</button>
+    </div>
+</div>
+
+<div class="overlay" id="shareOverlay" onclick="closeShareModal()"></div>
+<div class="update-modal" id="shareModal">
+    <div class="update-title">Поділитися графіками</div>
+    <div style="font-size: 14px; color: #4a5568; margin-bottom: 15px;">Оберіть, куди надіслати посилання:</div>
+
+    <div class="share-grid" id="shareGrid"></div>
+
+    <div style="display: flex; gap: 10px; margin-top: 25px;">
+        <button class="btn" style="background: linear-gradient(to bottom, #ffffff, #edf2f7); border: 1px solid #cbd5e1; margin-top:0; color: #4a5568;" onclick="closeShareModal()">Закрити</button>
+    </div>
+</div>
+
+<div class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+        <span>Налаштування</span>
+        <i class="fas fa-times" onclick="toggleMenu()" style="cursor: pointer; padding: 5px;"></i>
+    </div>
+    <div class="sidebar-content">
+        <div class="setting-group">
+            <label>Ваша черга</label>
+            <select id="queueSelect"><option value="1.1">1.1</option><option value="1.2">1.2</option><option value="2.1">2.1</option><option value="2.2">2.2</option><option value="3.1">3.1</option><option value="3.2">3.2</option><option value="4.1">4.1</option><option value="4.2">4.2</option><option value="5.1">5.1</option><option value="5.2">5.2</option><option value="6.1">6.1</option><option value="6.2">6.2</option></select>
+        </div>
+
+        <div class="setting-group" style="border-bottom: none; margin-bottom: 5px;">
+            <label>Закріплені черги</label>
+            <div id="pinnedList" style="font-size: 14px; color: #718096; min-height: 30px;">
+                <em style="color: #a0aec0;">Немає закріплених черг</em>
+            </div>
+        </div>
+
+        <div class="tools-section">
+            <div class="section-title">Інструменти</div>
+            <div class="product-item camera" onclick="downloadScheduleAsImage()">
+                <i class="fas fa-camera"></i>
+                <div class="product-info">
+                    <span class="product-name">Зберегти як фото</span>
+                    <span class="product-desc">Завантажити всі графіки як фото</span>
+                </div>
+            </div>
+            <div class="product-item share" onclick="shareSchedule()">
+                <i class="fas fa-share-nodes"></i>
+                <div class="product-info">
+                    <span class="product-name">Поділитися графіками</span>
+                    <span class="product-desc">Надіслати посилання на сторінку</span>
+                </div>
+            </div>
+            <div class="product-item install" id="installMenuItem" onclick="handleInstallClick()">
+                <i class="fas fa-download"></i>
+                <div class="product-info">
+                    <span class="product-name">Встановити застосунок</span>
+                    <span class="product-desc">Додати Є-Графік на головний екран</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="products-section">
+            <div class="products-header" onclick="toggleProducts()">
+                <div class="section-title">Інше</div>
+                <i class="fas fa-chevron-down arrow-icon"></i>
+            </div>
+
+            <div class="products-dropdown" id="productsDropdown">
+
+                <a href="/news/ck/" class="product-item news">
+                    <i class="fas fa-newspaper"></i>
+                    <div class="product-info">
+                        <span class="product-name">Новини Черкасиобленерго</span>
+                        <span class="product-desc">Актуальні новини АТ "Черкасиобленерго"</span>
+                    </div>
+                </a>
+
+                <a href="https://t.me/e_grafik_bot" target="_blank" class="product-item telegram">
+                    <i class="fa-brands fa-telegram"></i>
+                    <div class="product-info">
+                        <span class="product-name">Telegram Бот</span>
+                        <span class="product-desc">Актуальний графік за кнопкою</span>
+                    </div>
+                </a>
+
+                <a href="/calc/" class="product-item calc">
+                    <i class="fa fa-calculator"></i>
+                    <div class="product-info">
+                        <span class="product-name">Калькулятор резервного живлення</span>
+                        <span class="product-desc">Визначте, які характеристики необхідні для вибору інвертора або зарядної станції.</span>
+                    </div>
+                </a>
+
+                <a href="/support/" class="product-item email">
+                    <i class="fas fa-headset"></i>
+                    <div class="product-info">
+                        <span class="product-name">Підтримка</span>
+                        <span class="product-desc">Написати нам через форму</span>
+                    </div>
+                </a>
+            </div>
+        </div>
+
+        <div id="deviceHelp" style="font-size: 12px; color: #718096; margin: 15px 0; line-height: 1.5; text-shadow: 0 1px 0 #fff;">
+            <i class="fas fa-info-circle"></i> Завантаження підказок...
+        </div>
+
+        <button class="btn btn-primary" onclick="saveAndClose()">Зберегти</button>
+    </div>
+        <a href="/" class="sidebar-back-link">
+            <i class="fas fa-home"></i> На головну сторінку
+        </a>
+</div>
+
+<div class="container">
+    <div class="tabs">
+        <button id="btnToday" class="tab-btn active" onclick="switchDay(0)">Сьогодні</button>
+        <button id="btnTomorrow" class="tab-btn hidden" onclick="switchDay(1)">Завтра</button>
+    </div>
+
+    <div id="liveDashboard" class="live-status">
+        <div class="live-icon" id="liveIcon"><i class="fas fa-lightbulb"></i></div>
+        <div class="live-text" id="liveText">Завантаження...</div>
+        <div class="live-sub" id="liveSub">---</div>
+    </div>
+
+    <div id="content"><div id="day-0" data-date="2026-11-28" data-status="ok"><div class="section-title">Моя черга</div><div class="queue-wrap my-queue" data-queue="1.1" data-order="0"><div class="card" data-queue="1.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 1.1 <i class="fa-solid fa-star yellow-star" style="margin-left:5px;"></i></div><div class="queue-actions"></div></div><div class="outage-time"><div class="time-row">06:00 - 08:00</div><div class="time-row">13:00 - 15:00</div><div class="time-row">19:00 - 22:00</div></div></div></div><div class="section-title">Всі черги</div><div class="queue-wrap" data-queue="1.2" data-order="1"><div class="card" data-queue="1.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 1.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">08:00 - 11:00</div><div class="time-row">14:00 - 17:00</div></div></div></div><div class="queue-wrap" data-queue="2.1" data-order="2"><div class="card" data-queue="2.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 2.1</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">06:00 - 08:00</div><div class="time-row">13:00 - 16:00</div><div class="time-row">19:00 - 22:00</div></div></div></div><div class="queue-wrap" data-queue="2.2" data-order="3"><div class="card" data-queue="2.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 2.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">09:00 - 11:00</div><div class="time-row">14:00 - 17:00</div><div class="time-row">20:00 - 22:00</div></div></div></div><div class="queue-wrap" data-queue="3.1" data-order="4"><div class="card" data-queue="3.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 3.1</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">08:00 - 10:00</div><div class="time-row">15:00 - 18:00</div><div class="time-row">21:00 - 22:00</div></div></div></div><div class="queue-wrap" data-queue="3.2" data-order="5"><div class="card" data-queue="3.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 3.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">09:00 - 12:00</div><div class="time-row">16:00 - 19:00</div></div></div></div><div class="queue-wrap" data-queue="4.1" data-order="6"><div class="card" data-queue="4.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 4.1</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">08:00 - 11:00</div><div class="time-row">15:00 - 18:00</div><div class="time-row">21:00 - 23:00</div></div></div></div><div class="queue-wrap" data-queue="4.2" data-order="7"><div class="card" data-queue="4.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 4.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">10:00 - 13:00</div><div class="time-row">16:00 - 19:00</div><div class="time-row">22:00 - 00:00</div></div></div></div><div class="queue-wrap" data-queue="5.1" data-order="8"><div class="card" data-queue="5.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 5.1</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">11:00 - 14:00</div><div class="time-row">17:00 - 20:00</div><div class="time-row">23:00 - 00:00</div></div></div></div><div class="queue-wrap" data-queue="5.2" data-order="9"><div class="card" data-queue="5.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 5.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">06:00 - 09:00</div><div class="time-row">11:00 - 13:00</div><div class="time-row">18:00 - 21:00</div></div></div></div><div class="queue-wrap" data-queue="6.1" data-order="10"><div class="card" data-queue="6.1" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 6.1</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">11:00 - 14:00</div><div class="time-row">17:00 - 20:00</div><div class="time-row">22:00 - 00:00</div></div></div></div><div class="queue-wrap" data-queue="6.2" data-order="11"><div class="card" data-queue="6.2" oncontextmenu="handleContextTrigger(event, this.dataset.queue)" ontouchstart="startPress(event, this.dataset.queue)" ontouchend="cancelPress()" ontouchmove="cancelPress()"><div class="card-header"><div class="queue-name">Черга 6.2</div><div class="queue-actions"><i class="fas fa-thumbtack pin-btn" onclick="togglePinQueue(this.closest('.card').dataset.queue)"></i></div></div><div class="outage-time"><div class="time-row">08:00 - 09:00</div><div class="time-row">12:00 - 15:00</div><div class="time-row">18:00 - 21:00</div></div></div></div></div></div>
+    <div class="status-bar" id="statusBar" data-updated="2026-11-27T18:50:01.988Z">Оновлено: 20:50:01</div>
+</div>
+
+<script>
+const REGION = "cherkaska-oblast";
+const lsKey = (name) => `${REGION}:${name}`;
+let state = {
+  queue: localStorage.getItem(lsKey("queue")) || "1.1",
+  pinnedQueues: JSON.parse(localStorage.getItem(lsKey("pinnedQueues")) || "[]"),
+  customNames: JSON.parse(localStorage.getItem(lsKey("customNames")) || "{}"),
+  activeDayIdx: 0,
+  liveUpdateInterval: null
+};
+let pressTimer = null;
+let currentRenamingQueue = null;
+const els = {
+  queue: document.getElementById("queueSelect"),
+  content: document.getElementById("content"),
+  statusBar: document.getElementById("statusBar"),
+  btnToday: document.getElementById("btnToday"),
+  btnTomorrow: document.getElementById("btnTomorrow"),
+  sidebar: document.getElementById("sidebar"),
+  overlay: document.getElementById("overlay"),
+  liveDashboard: document.getElementById("liveDashboard"),
+  liveIcon: document.getElementById("liveIcon"),
+  liveText: document.getElementById("liveText"),
+  liveSub: document.getElementById("liveSub"),
+  pinnedList: document.getElementById("pinnedList"),
+  renameModal: document.getElementById("renameModal"),
+  renameOverlay: document.getElementById("renameOverlay"),
+  renameInput: document.getElementById("renameInput"),
+  renameTargetName: document.getElementById("renameTargetName"),
+  contextMenu: document.getElementById("customContextMenu"),
+  ctxPin: document.getElementById("ctxPin"),
+  ctxPinText: document.getElementById("ctxPinText"),
+  ctxRename: document.getElementById("ctxRename"),
+  ctxSaveImg: document.getElementById("ctxSaveImg"),
+  deviceHelp: document.getElementById("deviceHelp")
+};
+function dayEl(idx) {
+  return document.getElementById("day-" + idx);
+}
+function dayCards(idx) {
+  const el = dayEl(idx);
+  return el ? Array.from(el.querySelectorAll(".card")) : [];
+}
+function findCard(idx, queueName) {
+  return dayCards(idx).find((c) => c.dataset.queue === queueName) || null;
+}
+function initUI() {
+  const names = Array.from(els.queue.options).map((o) => o.value);
+  if (names.length && !names.includes(state.queue)) {
+    state.queue = names[0];
+    localStorage.setItem(lsKey("queue"), state.queue);
+  }
+  if (names.includes(state.queue)) els.queue.value = state.queue;
+  updatePinnedListDisplay();
+  updateDeviceHelpText();
+  if (state.liveUpdateInterval) clearInterval(state.liveUpdateInterval);
+  state.liveUpdateInterval = setInterval(updateLiveStatus, 3e4);
+}
+function updateDeviceHelpText() {
+  const isTouch = "ontouchstart" in window || navigator.maxTouchPoints > 0;
+  if (isTouch) {
+    els.deviceHelp.innerHTML = '<i class="fas fa-info-circle"></i> <b>Підказка:</b> Довге натискання на картку для меню дій.';
+  } else {
+    els.deviceHelp.innerHTML = '<i class="fas fa-info-circle"></i> <b>Підказка:</b> Правий клік мишкою на картку для меню дій.';
+  }
+}
+function getRealDateString(withYear) {
+  const el = dayEl(state.activeDayIdx);
+  const date = el ? el.dataset.date : "";
+  let target = new Date();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) {
+    const [y, m, d] = date.split("-").map(Number);
+    target = new Date(y, m - 1, d);
+  } else if (state.activeDayIdx === 1) {
+    target.setDate(target.getDate() + 1);
+  }
+  return target.toLocaleDateString("uk-UA", withYear
+    ? { day: "2-digit", month: "2-digit", year: "numeric" }
+    : { day: "numeric", month: "numeric" });
+}
+window.toggleProducts = () => {
+  const dropdown = document.getElementById("productsDropdown");
+  const header = document.querySelector(".products-header");
+  dropdown.classList.toggle("open");
+  header.classList.toggle("active");
+};
+window.handleContextTrigger = (e, queueName) => {
+  e.preventDefault();
+  let posX, posY;
+  if (e.type === "touchstart" || e.type === "touchend" || e.type === "touchmove") {
+    const touch = e.touches[0] || e.changedTouches[0];
+    posX = touch.pageX;
+    posY = touch.pageY;
+  } else {
+    posX = e.pageX;
+    posY = e.pageY;
+  }
+  showContextMenu(posX, posY, queueName);
+};
+function showContextMenu(posX, posY, queueName) {
+  const isMyQueue = queueName === state.queue;
+  const isPinned = state.pinnedQueues.includes(queueName);
+  if (typeof navigator !== "undefined" && navigator.vibrate) {
+    navigator.vibrate(40);
+  }
+  els.ctxRename.onclick = () => {
+    openRenameModal(queueName);
+    hideContextMenu();
+  };
+  if (isMyQueue) {
+    els.ctxPin.style.display = "none";
+  } else {
+    els.ctxPin.style.display = "flex";
+    els.ctxPinText.innerText = isPinned ? "Відкріпити" : "Закріпити";
+    els.ctxPin.onclick = () => {
+      togglePinQueue(queueName);
+      hideContextMenu();
+    };
+  }
+  els.ctxSaveImg.onclick = () => {
+    saveSingleQueueImage(queueName);
+    hideContextMenu();
+  };
+  const menuWidth = 190;
+  const screenWidth = window.innerWidth;
+  if (posX + menuWidth > screenWidth) posX = screenWidth - menuWidth - 10;
+  els.contextMenu.style.left = `${posX}px`;
+  els.contextMenu.style.top = `${posY}px`;
+  els.contextMenu.classList.add("active");
+}
+window.hideContextMenu = () => {
+  els.contextMenu.classList.remove("active");
+};
+document.addEventListener("mousedown", (e) => {
+  if (!els.contextMenu.contains(e.target)) hideContextMenu();
+});
+document.addEventListener("touchstart", (e) => {
+  if (!els.contextMenu.contains(e.target)) hideContextMenu();
+}, { passive: true });
+window.addEventListener("scroll", hideContextMenu);
+window.startPress = (e, queueName) => {
+  if (e.type === "touchstart") {
+    pressTimer = setTimeout(() => {
+      handleContextTrigger(e, queueName);
+      pressTimer = null;
+    }, 600);
+  }
+};
+window.cancelPress = () => {
+  if (pressTimer) {
+    clearTimeout(pressTimer);
+    pressTimer = null;
+  }
+};
+function openRenameModal(queueName) {
+  currentRenamingQueue = queueName;
+  els.renameTargetName.innerText = queueName;
+  els.renameInput.value = state.customNames[queueName] || "";
+  els.renameModal.classList.add("active");
+  els.renameOverlay.classList.add("active");
+  setTimeout(() => els.renameInput.focus(), 150);
+}
+window.closeRenameModal = () => {
+  els.renameModal.classList.remove("active");
+  els.renameOverlay.classList.remove("active");
+  currentRenamingQueue = null;
+};
+window.saveCustomName = () => {
+  if (!currentRenamingQueue) return;
+  const newName = els.renameInput.value.trim();
+  if (newName) {
+    state.customNames[currentRenamingQueue] = newName;
+  } else {
+    delete state.customNames[currentRenamingQueue];
+  }
+  localStorage.setItem(lsKey("customNames"), JSON.stringify(state.customNames));
+  render();
+  updatePinnedListDisplay();
+  closeRenameModal();
+  showToast("Зміни збережено");
+};
+function updatePinnedListDisplay() {
+  if (state.pinnedQueues.length === 0) {
+    els.pinnedList.innerHTML = '<em style="color: #a0aec0;">Немає закріплених черг</em>';
+    return;
+  }
+  let html = '<div style="display: flex; flex-wrap: wrap; gap: 6px;">';
+  state.pinnedQueues.forEach((queue) => {
+    const custom = state.customNames[queue] ? ` (${state.customNames[queue]})` : "";
+    html += `<span style="background: linear-gradient(to bottom, #fffbeb, #fff8e1); padding: 5px 10px; border-radius: 12px; border: 1px solid #fef08a; font-size: 13px; font-weight: 600; color: #2d3748; box-shadow: inset 0 1px 0 #fff;">${queue}${custom}</span>`;
+  });
+  html += "</div>";
+  els.pinnedList.innerHTML = html;
+}
+window.toggleMenu = () => {
+  if (els.renameOverlay.classList.contains("active")) return;
+  els.sidebar.classList.toggle("active");
+  els.overlay.classList.toggle("active");
+};
+window.saveAndClose = () => {
+  state.queue = els.queue.value;
+  localStorage.setItem(lsKey("queue"), state.queue);
+  localStorage.setItem(lsKey("pinnedQueues"), JSON.stringify(state.pinnedQueues));
+  toggleMenu();
+  render();
+  updateLiveStatus();
+  showToast("Налаштування збережено");
+};
+window.togglePinQueue = (queueName) => {
+  const index = state.pinnedQueues.indexOf(queueName);
+  if (index === -1) {
+    state.pinnedQueues.push(queueName);
+    showToast(`Черга ${queueName} закріплена`);
+  } else {
+    state.pinnedQueues.splice(index, 1);
+    showToast(`Черга ${queueName} відкріплена`);
+  }
+  localStorage.setItem(lsKey("pinnedQueues"), JSON.stringify(state.pinnedQueues));
+  updatePinnedListDisplay();
+  render();
+};
+function rangesFor(queueName) {
+  const card = findCard(0, queueName);
+  if (!card) return [];
+  const toMinutes = (t) => {
+    const [h, m] = t.split(":").map(Number);
+    return h * 60 + m;
+  };
+  const ranges = [];
+  card.querySelectorAll(".time-row").forEach((row) => {
+    const parts = row.textContent.split(" - ");
+    if (parts.length !== 2) return;
+    const startTotal = toMinutes(parts[0].trim());
+    let endTotal = toMinutes(parts[1].trim());
+    if (endTotal < startTotal) endTotal += 24 * 60;
+    ranges.push({ startTotal, endTotal });
+  });
+  return ranges;
+}
+function syncTabs() {
+  const tomorrow = dayEl(1);
+  const show = !!tomorrow && (tomorrow.dataset.status === "ok" || tomorrow.dataset.status === "none");
+  els.btnTomorrow.classList.toggle("hidden", !show);
+  if (!show && state.activeDayIdx === 1) state.activeDayIdx = 0;
+  els.btnToday.classList.toggle("active", state.activeDayIdx === 0);
+  els.btnTomorrow.classList.toggle("active", state.activeDayIdx === 1);
+  [0, 1].forEach((i) => {
+    const el = dayEl(i);
+    if (el) el.classList.toggle("hidden", i !== state.activeDayIdx);
+  });
+}
+window.switchDay = (idx) => {
+  state.activeDayIdx = idx;
+  syncTabs();
+  updateLiveStatus();
+};
+window.refreshPage = () => {
+  const overlay = document.getElementById("loaderOverlay");
+  if (overlay.classList.contains("active")) return;
+  overlay.classList.add("active");
+  setTimeout(() => location.reload(), 1500);
+};
+function showUpdated() {
+  const raw = els.statusBar.dataset.updated;
+  let upd = raw ? new Date(raw) : new Date();
+  if (isNaN(upd)) upd = new Date();
+  els.statusBar.innerText = `Оновлено: ${upd.toLocaleTimeString()}`;
+}
+function decorateCard(wrap, isMyQueue, isPinned) {
+  const name = wrap.dataset.queue;
+  const customName = state.customNames[name] || "";
+  wrap.classList.toggle("my-queue", isMyQueue);
+  wrap.classList.toggle("pinned", isPinned && !isMyQueue);
+  const nameDiv = wrap.querySelector(".queue-name");
+  nameDiv.replaceChildren(document.createTextNode(customName ? name + " " : "Черга " + name));
+  if (customName) {
+    const label = document.createElement("span");
+    label.className = "custom-name-label";
+    label.textContent = customName;
+    nameDiv.appendChild(label);
+  }
+  if (isMyQueue) {
+    const star = document.createElement("i");
+    star.className = "fa-solid fa-star yellow-star";
+    star.style.marginLeft = "5px";
+    nameDiv.appendChild(star);
+  }
+  const actions = wrap.querySelector(".queue-actions");
+  actions.replaceChildren();
+  if (!isMyQueue) {
+    const pin = document.createElement("i");
+    pin.className = "fas fa-thumbtack pin-btn" + (isPinned ? " active" : "");
+    pin.onclick = () => togglePinQueue(name);
+    actions.appendChild(pin);
+  }
+}
+function personalize() {
+  [0, 1].forEach((idx) => {
+    const el = dayEl(idx);
+    if (!el) return;
+    const wraps = Array.from(el.querySelectorAll(".queue-wrap")).sort((a, b) => a.dataset.order - b.dataset.order);
+    if (wraps.length === 0) return;
+    const mine = wraps.filter((w) => w.dataset.queue === state.queue);
+    const pinned = wraps.filter((w) => w.dataset.queue !== state.queue && state.pinnedQueues.includes(w.dataset.queue));
+    const rest = wraps.filter((w) => !mine.includes(w) && !pinned.includes(w));
+    const nodes = [];
+    const section = (title, list) => {
+      if (list.length === 0) return;
+      const t = document.createElement("div");
+      t.className = "section-title";
+      t.textContent = title;
+      nodes.push(t, ...list);
+    };
+    section("Моя черга", mine);
+    section("Закріплені черги", pinned);
+    section("Всі черги", rest);
+    wraps.forEach((w) => decorateCard(w, mine.includes(w), pinned.includes(w)));
+    el.replaceChildren(...nodes);
+  });
+}
+function render() {
+  personalize();
+  updateLiveStatus();
+}
+function getStatus() {
+  const ranges = rangesFor(state.queue);
+  const now = new Date();
+  const curTotal = now.getHours() * 60 + now.getMinutes();
+  const currentOutage = ranges.find((r) => curTotal >= r.startTotal && curTotal < r.endTotal);
+  const hasLight = !currentOutage;
+  let diffMinutes = 0;
+  if (!hasLight) {
+    diffMinutes = currentOutage.endTotal - curTotal;
+  } else {
+    const nextOutage = ranges.filter((r) => r.startTotal > curTotal).sort((a, b) => a.startTotal - b.startTotal)[0];
+    if (nextOutage) diffMinutes = nextOutage.startTotal - curTotal;
+    else diffMinutes = 24 * 60 - curTotal;
+  }
+  return { hasLight, hoursLeft: Math.floor(diffMinutes / 60), minutesLeft: diffMinutes % 60 };
+}
+function updateLiveStatus() {
+  if (state.activeDayIdx !== 0 || dayCards(0).length === 0) {
+    els.liveDashboard.style.display = "none";
+    return;
+  }
+  const s = getStatus();
+  els.liveDashboard.style.display = "block";
+  if (s.hasLight) {
+    els.liveDashboard.style.background = "linear-gradient(to bottom, #dcfce7, #bbf7d0)";
+    els.liveDashboard.style.color = "#166534";
+    els.liveDashboard.style.border = "1px solid #86efac";
+    els.liveIcon.innerHTML = '<i class="fas fa-lightbulb"></i>';
+    els.liveText.innerText = "Світло Є!";
+    els.liveSub.innerText = `Ще буде: ${s.hoursLeft} год ${s.minutesLeft} хв`;
+  } else {
+    els.liveDashboard.style.background = "linear-gradient(to bottom, #fee2e2, #fecaca)";
+    els.liveDashboard.style.color = "#991b1b";
+    els.liveDashboard.style.border = "1px solid #fca5a5";
+    els.liveIcon.innerHTML = '<i class="fas fa-power-off"></i>';
+    els.liveText.innerText = "Світла немає";
+    els.liveSub.innerText = `Увімкнуть через: ${s.hoursLeft} год ${s.minutesLeft} хв`;
+  }
+}
+function showToast(msg) {
+  const existingToast = document.querySelector(".toast");
+  if (existingToast) {
+    existingToast.remove();
+  }
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  toast.innerText = msg;
+  document.body.appendChild(toast);
+  setTimeout(() => {
+    toast.style.opacity = "0";
+    toast.style.transform = "translateX(-50%) translateY(20px)";
+  }, 1500);
+  setTimeout(() => {
+    if (toast.parentNode) toast.remove();
+  }, 2e3);
+}
+window.downloadScheduleAsImage = () => {
+  const contentDiv = dayEl(state.activeDayIdx);
+  if (!contentDiv || (contentDiv.dataset.status !== "ok" && contentDiv.dataset.status !== "none")) {
+    showToast("Немає даних для фото");
+    return;
+  }
+  showToast("Створення зображення...");
+  const wrapper = document.createElement("div");
+  wrapper.style.position = "absolute";
+  wrapper.style.left = "-9999px";
+  wrapper.style.top = "0";
+  wrapper.style.width = "800px";
+  wrapper.style.background = "#dce4ee";
+  wrapper.style.padding = "25px";
+  wrapper.style.boxSizing = "border-box";
+  const dateHeader = document.createElement("div");
+  dateHeader.style.textAlign = "center";
+  dateHeader.style.marginBottom = "25px";
+  dateHeader.style.fontWeight = "800";
+  dateHeader.style.color = "#2d3748";
+  dateHeader.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const dateLabel = getRealDateString();
+  dateHeader.innerHTML = `<div style="font-size: 28px; text-shadow: 0 1px 2px rgba(255,255,255,0.8);">Графіки на ${dateLabel}</div><span style="font-size:15px; color:#718096; font-weight: 600;">https://e-grafik.pp.ua</span>`;
+  const gridContainer = document.createElement("div");
+  gridContainer.style.display = "grid";
+  gridContainer.style.gridTemplateColumns = "1fr 1fr";
+  gridContainer.style.gap = "15px";
+  gridContainer.style.alignItems = "start";
+  const cards = Array.from(contentDiv.querySelectorAll(".card"));
+  if (cards.length === 0) {
+    const statusClone = contentDiv.cloneNode(true);
+    wrapper.appendChild(dateHeader);
+    wrapper.appendChild(statusClone);
+  } else {
+    const clonedCards = cards.map((c) => c.cloneNode(true));
+    clonedCards.sort((a, b) => {
+      const nameA = a.dataset.queue;
+      const nameB = b.dataset.queue;
+      return nameA.localeCompare(nameB, void 0, { numeric: true });
+    });
+    const CARD_W = 260, GAP = 15, PAD = 25;
+    const n = clonedCards.length;
+    const avgCardH = clonedCards.reduce((sum, c) => {
+      const rows = Math.max(1, c.querySelectorAll(".time-row").length);
+      return sum + 60 + rows * 40;
+    }, 0) / n;
+    let cols = 1, bestScore = Infinity;
+    for (let c = 1; c <= Math.min(n, 6); c++) {
+      const r = Math.ceil(n / c);
+      const w = c * CARD_W + (c - 1) * GAP;
+      const h = r * avgCardH + (r - 1) * GAP;
+      const score = Math.abs(Math.log(w / h));
+      if (score < bestScore) {
+        bestScore = score;
+        cols = c;
+      }
+    }
+    gridContainer.style.gridTemplateColumns = `repeat(${cols}, ${CARD_W}px)`;
+    wrapper.style.width = `${Math.max(360, cols * CARD_W + (cols - 1) * GAP + PAD * 2)}px`;
+    clonedCards.forEach((card) => {
+      const qName = card.dataset.queue;
+      const nameDiv = card.querySelector(".queue-name");
+      if (nameDiv) nameDiv.innerText = `Черга ${qName}`;
+      const actionsDiv = card.querySelector(".queue-actions");
+      if (actionsDiv) actionsDiv.innerHTML = "";
+      card.style.background = "#ffffff";
+      card.style.border = "1px solid #d1d5db";
+      card.style.boxShadow = "0 2px 4px rgba(0,0,0,0.05)";
+      card.style.marginBottom = "0";
+      card.style.boxSizing = "border-box";
+      card.querySelectorAll(".time-row").forEach((row) => {
+        row.style.background = "#fff5f5";
+        row.style.boxShadow = "none";
+        row.style.border = "1px solid #fecaca";
+        row.style.borderLeft = "4px solid #e74c3c";
+      });
+      card.querySelectorAll(".no-outage").forEach((row) => {
+        row.style.background = "#f0fdf4";
+        row.style.boxShadow = "none";
+        row.style.border = "1px solid #bbf7d0";
+        row.style.borderLeft = "4px solid #166534";
+      });
+      gridContainer.appendChild(card);
+    });
+    wrapper.appendChild(dateHeader);
+    wrapper.appendChild(gridContainer);
+  }
+  document.body.appendChild(wrapper);
+  html2canvas(wrapper, { scale: 3, useCORS: true, backgroundColor: "#dce4ee" }).then((canvas) => {
+    document.body.removeChild(wrapper);
+    const link = document.createElement("a");
+    const d = new Date();
+    if (state.activeDayIdx === 1) d.setDate(d.getDate() + 1);
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    const year = d.getFullYear();
+    const rand = Math.floor(1e3 + Math.random() * 9e3);
+    link.download = `grafik-all_${day}.${month}.${year}_${rand}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    showToast("Збережено!");
+    toggleMenu();
+  }).catch((err) => {
+    if (wrapper.parentNode) document.body.removeChild(wrapper);
+    showToast("Помилка");
+  });
+};
+function getShareData() {
+  return {
+    title: document.title,
+    text: "Графіки відключень світла на " + getRealDateString(true) + " — " + "\u0427\u0435\u0440\u043a\u0430\u0441\u044c\u043a\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c",
+    url: "https:\/\/e-grafik.pp.ua\/grafik\/cherkaska-oblast\/" || location.href
+  };
+}
+async function copyShareLink() {
+  const url = getShareData().url;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    document.body.removeChild(ta);
+  }
+  closeShareModal();
+  showToast("Посилання скопійовано");
+}
+async function nativeShare() {
+  try {
+    await navigator.share(getShareData());
+    closeShareModal();
+  } catch (e) {}
+}
+window.shareSchedule = () => {
+  const d = getShareData();
+  const u = encodeURIComponent(d.url);
+  const t = encodeURIComponent(d.text);
+  const tu = encodeURIComponent(d.text + "\n" + d.url);
+  const options = [
+    { cls: "viber", icon: "fa-brands fa-viber", name: "Viber", href: "viber://forward?text=" + tu },
+    { cls: "telegram", icon: "fa-brands fa-telegram", name: "Telegram", href: "https://t.me/share/url?url=" + u + "&text=" + t },
+    { cls: "whatsapp", icon: "fa-brands fa-whatsapp", name: "WhatsApp", href: "https://wa.me/?text=" + tu },
+    { cls: "facebook", icon: "fa-brands fa-facebook-f", name: "Facebook", href: "https://www.facebook.com/sharer/sharer.php?u=" + u },
+    { cls: "x", icon: "fa-brands fa-x-twitter", name: "X", href: "https://twitter.com/intent/tweet?text=" + t + "&url=" + u },
+    { cls: "email", icon: "fas fa-envelope", name: "Пошта", href: "mailto:?subject=" + encodeURIComponent(d.title) + "&body=" + tu },
+    { cls: "copy", icon: "fas fa-copy", name: "Копіювати", action: copyShareLink }
+  ];
+  if (navigator.share) {
+    options.push({ cls: "more", icon: "fas fa-share-nodes", name: "Поділитися", action: nativeShare });
+  }
+  const grid = document.getElementById("shareGrid");
+  grid.replaceChildren();
+  options.forEach((o) => {
+    const el = document.createElement(o.href ? "a" : "div");
+    el.className = "share-option " + o.cls;
+    if (o.href) {
+      el.href = o.href;
+      if (o.href.startsWith("http")) {
+        el.target = "_blank";
+        el.rel = "noopener noreferrer";
+      }
+      el.addEventListener("click", () => setTimeout(closeShareModal, 200));
+    } else {
+      el.addEventListener("click", o.action);
+    }
+    const i = document.createElement("i");
+    i.className = o.icon;
+    const s = document.createElement("span");
+    s.textContent = o.name;
+    el.append(i, s);
+    grid.appendChild(el);
+  });
+  document.getElementById("shareModal").classList.add("active");
+  document.getElementById("shareOverlay").classList.add("active");
+};
+window.closeShareModal = () => {
+  document.getElementById("shareModal").classList.remove("active");
+  document.getElementById("shareOverlay").classList.remove("active");
+};
+window.saveSingleQueueImage = (queueName) => {
+  const cardElement = findCard(state.activeDayIdx, queueName);
+  if (!cardElement) {
+    showToast("Помилка: чергу не знайдено");
+    return;
+  }
+  showToast("Створення картинки...");
+  const wrapper = document.createElement("div");
+  wrapper.style.padding = "25px";
+  wrapper.style.background = "#dce4ee";
+  wrapper.style.width = "350px";
+  wrapper.style.position = "absolute";
+  wrapper.style.top = "0";
+  wrapper.style.left = "-9999px";
+  const dateHeader = document.createElement("div");
+  dateHeader.style.textAlign = "center";
+  dateHeader.style.marginBottom = "20px";
+  dateHeader.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  dateHeader.style.fontWeight = "800";
+  dateHeader.style.color = "#2d3748";
+  const dateLabel = getRealDateString();
+  dateHeader.innerHTML = `<div style="font-size: 24px; text-shadow: 0 1px 2px rgba(255,255,255,0.8);">Графік на ${dateLabel}</div><span style="font-size:14px; color:#718096; font-weight: 600;">https://e-grafik.pp.ua</span>`;
+  const clonedCard = cardElement.cloneNode(true);
+  const nameDiv = clonedCard.querySelector(".queue-name");
+  if (nameDiv) nameDiv.innerText = `Черга ${queueName}`;
+  const actionsDiv = clonedCard.querySelector(".queue-actions");
+  if (actionsDiv) actionsDiv.innerHTML = "";
+  clonedCard.style.background = "#ffffff";
+  clonedCard.style.border = "1px solid #d1d5db";
+  clonedCard.style.boxShadow = "0 4px 15px rgba(0,0,0,0.1)";
+  clonedCard.querySelectorAll(".time-row").forEach((row) => {
+    row.style.background = "#fff5f5";
+    row.style.boxShadow = "none";
+    row.style.border = "1px solid #fecaca";
+    row.style.borderLeft = "4px solid #e74c3c";
+  });
+  clonedCard.querySelectorAll(".no-outage").forEach((row) => {
+    row.style.background = "#f0fdf4";
+    row.style.boxShadow = "none";
+    row.style.border = "1px solid #bbf7d0";
+    row.style.borderLeft = "4px solid #166534";
+  });
+  wrapper.appendChild(dateHeader);
+  wrapper.appendChild(clonedCard);
+  document.body.appendChild(wrapper);
+  html2canvas(wrapper, { scale: 3, useCORS: true, backgroundColor: "#dce4ee" }).then((canvas) => {
+    document.body.removeChild(wrapper);
+    const link = document.createElement("a");
+    const d = new Date();
+    if (state.activeDayIdx === 1) d.setDate(d.getDate() + 1);
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    const year = d.getFullYear();
+    const rand = Math.floor(1e3 + Math.random() * 9e3);
+    link.download = `grafik-${queueName}_${day}.${month}.${year}_${rand}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    showToast("Збережено!");
+  }).catch((err) => {
+    if (wrapper.parentNode) document.body.removeChild(wrapper);
+    showToast("Помилка");
+  });
+};
+initUI();
+syncTabs();
+render();
+showUpdated();
+</script>
+
+<script>
+let deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+});
+function isStandalone() {
+  return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+}
+function updateInstallVisibility() {
+  const item = document.getElementById("installMenuItem");
+  if (item) item.style.display = isStandalone() ? "none" : "flex";
+}
+updateInstallVisibility();
+window.addEventListener("appinstalled", updateInstallVisibility);
+window.matchMedia("(display-mode: standalone)").addEventListener("change", updateInstallVisibility);
+function getPlatformInstructions() {
+  const ua = navigator.userAgent || navigator.vendor || "";
+  const isIOS = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
+  const isSafari = /^((?!chrome|android).)*safari/i.test(ua);
+  const isAndroid = /android/i.test(ua);
+  if (isIOS && isSafari) {
+    return {
+      heading: "Встановлення на iPhone / iPad",
+      steps: [
+        'Натисніть кнопку "Поділитися" <i class="fa-solid fa-arrow-up-from-bracket"></i> внизу екрана Safari',
+        'Прогорніть і оберіть пункт "На екран Домівки"',
+        'Натисніть "Додати" у верхньому правому куті'
+      ]
+    };
+  }
+  if (isAndroid) {
+    return {
+      heading: "Встановлення на Android",
+      steps: [
+        "Відкрийте меню браузера (три крапки у верхньому правому куті)",
+        'Оберіть пункт "Додати на головний екран" або "Встановити застосунок"',
+        "Підтвердіть встановлення"
+      ]
+    };
+  }
+  return {
+    heading: "Встановлення на комп'ютер",
+    steps: [
+      "Знайдіть іконку встановлення у правій частині адресного рядка браузера",
+      'Або відкрийте меню браузера (три крапки) і оберіть "Встановити Є-Графік"',
+      "Підтвердіть встановлення у вікні, що з'явиться"
+    ]
+  };
+}
+function showInstallModal() {
+  const info = getPlatformInstructions();
+  document.getElementById("installModalHeading").textContent = info.heading;
+  const stepsList = document.getElementById("installModalSteps");
+  stepsList.innerHTML = info.steps.map((s) => `<li>${s}</li>`).join("");
+  document.getElementById("installModalOverlay").classList.add("active");
+}
+function closeInstallModal() {
+  document.getElementById("installModalOverlay").classList.remove("active");
+}
+window.handleInstallClick = async function() {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    try {
+      await deferredInstallPrompt.userChoice;
+    } catch (e) {
+    }
+    deferredInstallPrompt = null;
+    updateInstallVisibility();
+    return;
+  }
+  showInstallModal();
+};
+</script>
+
+<script>
+window.addEventListener("load", () => {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js");
+  }
+});
+</script>
+<script>
+(function () {
+    function tag(e) {
+        var a = e.target && e.target.closest ? e.target.closest('a[href^="/support/"]') : null;
+        if (!a) return;
+        try {
+            var u = new URL(a.getAttribute('href'), location.origin);
+            u.searchParams.set('from', (location.pathname + location.search).slice(0, 250));
+            a.setAttribute('href', u.pathname + u.search);
+        } catch (_) {}
+    }
+    ['click', 'auxclick', 'contextmenu', 'touchstart'].forEach(function (t) { document.addEventListener(t, tag, true); });
+})();
+</script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a617dbb348d39887',t:'MTc5NTg1MzAyOA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a617dbb348d39887',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>

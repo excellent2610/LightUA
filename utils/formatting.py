@@ -78,7 +78,21 @@ def format_graph_message(schedule: "DaySchedule", current_state: str, now: datet
                 lines.append(f"Найближче {action} — о {next_event:%H:%M}.")
     if schedule.stale:
         lines.extend(["", "⚠️ Показано кешований графік. Дані можуть бути неактуальними."])
-    lines.extend(["", "Джерело: alerts.org.ua"])
+    source_name = getattr(schedule, "source_name", "alerts.org.ua")
+    consensus_count = getattr(schedule, "consensus_count", 0)
+    consensus_verified = getattr(schedule, "consensus_verified", False)
+    lines.extend(["", f"📊 Джерело: {source_name}"])
+    if consensus_count >= 2:
+        if consensus_verified:
+            lines.append(f"✅ Підтверджено {consensus_count} джерелами")
+        else:
+            lines.append(f"ℹ️ {consensus_count} джерела повернули однаковий графік; незалежність не перевірена")
+    elif not getattr(schedule, "stale", False):
+        lines.append("ℹ️ Дані з одного джерела")
+    if getattr(schedule, "has_conflict", False):
+        lines.append("⚠️ Джерела надають різні графіки. Підтвердженого результату немає.")
+    if schedule.source_updated_at is None and not schedule.stale:
+        lines.append("ℹ️ Джерело не надало достовірний час оновлення графіка")
     return "\n".join(lines)
 
 

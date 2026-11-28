@@ -170,6 +170,7 @@ async def run() -> None:
     with single_instance_lock(lock_path):
         database = Database(settings.db_path, shadow_enabled=shadow_enabled)
         bot: Bot | None = None
+        parser: AlertsParser | None = None
         scheduler: LightStateScheduler | None = None
         shadow_scheduler: ShadowScheduleScheduler | None = None
         try:
@@ -225,7 +226,11 @@ async def run() -> None:
                         if bot is not None:
                             await bot.session.close()
                     finally:
-                        await database.close()
+                        try:
+                            if parser is not None:
+                                parser.close()
+                        finally:
+                            await database.close()
 
 
 def main() -> None:

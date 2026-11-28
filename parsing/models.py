@@ -47,6 +47,9 @@ class SourceTarget:
     region_slug: str
     queue: int
     subqueue: int
+    operator_id: str | None = None
+    source_region_slug: str | None = None
+    region_marker: str | None = None
 
     def __post_init__(self) -> None:
         if not self.source_url.startswith("https://"):
@@ -73,6 +76,53 @@ class SourceScheduleObservation:
     error_code: str | None = None
     content_hash: str | None = None
     retry_after_at: datetime | None = None
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def region(self) -> str:
+        return self.region_slug
+
+    @property
+    def source_name(self) -> str:
+        return {
+            "egrafik": "e-grafik.pp.ua",
+            "mapasvitla": "mapasvitla.com.ua",
+            "alerts_energy": "alerts.energy",
+            "bezsvitla": "bezsvitla.com.ua",
+            "alerts_org": "alerts.org.ua",
+        }.get(self.source_id, self.source_id)
+
+    @property
+    def operator(self) -> str | None:
+        return self.operator_id
+
+    @property
+    def queue_name(self) -> str:
+        return f"{self.queue}.{self.subqueue}"
+
+    @property
+    def fetched_at(self) -> datetime:
+        return self.observed_at
+
+    @property
+    def raw_data_hash(self) -> str | None:
+        return self.content_hash
+
+    @property
+    def periods_with_power(self) -> tuple["ScheduleInterval", ...]:
+        return tuple(interval for interval in self.intervals if interval.state == "on")
+
+    @property
+    def periods_without_power(self) -> tuple["ScheduleInterval", ...]:
+        return tuple(interval for interval in self.intervals if interval.state == "off")
+
+    @property
+    def is_valid(self) -> bool:
+        return self.fetch_status is FetchStatus.SUCCESS
+
+    @property
+    def validation_errors(self) -> tuple[str, ...]:
+        return () if self.is_valid else ((self.error_code,) if self.error_code else ("invalid_result",))
 
     def __post_init__(self) -> None:
         if not self.source_id or not self.region_slug:

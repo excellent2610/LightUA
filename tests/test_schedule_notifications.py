@@ -290,6 +290,23 @@ class ScheduleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.messages, [])
         self.assertEqual(len(self.db.snapshots), 3)
 
+    async def test_cached_schedule_does_not_update_notification_state(self) -> None:
+        profile = ("region-a", 2, 1)
+        cached = make_schedule(*profile)
+        cached.stale = True
+        self.parser.schedules[profile] = cached
+
+        async def direct_to_thread(function, *args):
+            return function(*args)
+
+        with patch("bot.scheduler.asyncio.to_thread", new=direct_to_thread):
+            await self.scheduler._check_profile(
+                profile, [self.users[0]], asyncio.Semaphore(1)
+            )
+
+        self.assertEqual(self.db.snapshots, {})
+        self.assertEqual(self.bot.messages, [])
+
     async def test_unchanged_schedule_does_not_notify(self) -> None:
         await self._check(self.scheduler)
         self.bot.messages.clear()

@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "default_source": "egrafik",
+  "consensus_enabled": true,
+  "consensus_min_sources": 2,
+  "fallback_enabled": true,
+  "timeout_seconds": 15,
+  "max_retries": 2,
+  "parallelism": 4,
+  "failback_success_threshold": 3,
+  "recovery_cooldown_seconds": 60,
+  "failure_backoff_base_seconds": 30,
+  "failure_backoff_max_seconds": 900,
+  "parsers": {
+    "egrafik": {"enabled": true, "priority": 1, "check_interval_seconds": 300},
+    "mapasvitla": {"enabled": true, "priority": 2, "check_interval_seconds": 300},
+    "alerts_energy": {"enabled": true, "priority": 3, "check_interval_seconds": 900},
+    "bezsvitla": {"enabled": true, "priority": 4, "check_interval_seconds": 300},
+    "alerts_org": {"enabled": true, "priority": 5, "check_interval_seconds": 900}
+  }
+}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from threading import Lock
 from time import monotonic, sleep
 from urllib.parse import urljoin, urlparse
@@ -125,6 +125,10 @@ class DaySchedule:
     source_updated_at: datetime | None = None
     confirmed_empty: bool = False
     stale: bool = False
+    source_name: str = "alerts.org.ua"
+    consensus_count: int = 0
+    consensus_verified: bool = False
+    has_conflict: bool = False
 
     def state_at(self, moment: datetime) -> str:
         local_time = moment.astimezone(KYIV_TZ).time()
@@ -156,9 +160,135 @@ class AlertsParser:
                 )
             }
         )
+        from parsing.manager import ParserManager
+        self._multi_source_manager = ParserManager(timeout_seconds=timeout_seconds)
+
+    def close(self) -> None:
+        self._multi_source_manager.close()
+        self._session.close()
+
+    def supports_region(self, region_slug: str) -> bool:
+        return self._multi_source_manager.supports_region(
+            _normalize_region_slug(region_slug)
+        )
+
+    def supports_profile(self, region_slug: str, queue: int, subqueue: int) -> bool:
+        return self._multi_source_manager.supports_profile(
+            _normalize_region_slug(region_slug), queue, subqueue
+        )
+
+    def _get_multi_source_schedule(
+        self,
+        region_slug: str,
+        queue: int,
+        subqueue: int,
+    ) -> DaySchedule | None:
+        observation, consensus, is_cached = self._multi_source_manager.fetch_schedule(
+            region_slug, queue, subqueue
+        )
+        if observation is not None:
+            source_names = {
+                "egrafik": "e-grafik.pp.ua",
+                "mapasvitla": "mapasvitla.com.ua",
+                "alerts_energy": "alerts.energy",
+                "bezsvitla": "bezsvitla.com.ua",
+                "alerts_org": "alerts.org.ua",
+            }
+            intervals = []
+            for interval in observation.intervals:
+                start = time(hour=interval.start_minute // 60, minute=interval.start_minute % 60)
+                end = time(hour=23, minute=59) if interval.end_minute == 1440 else time(
+                    hour=interval.end_minute // 60, minute=interval.end_minute % 60
+                )
+                intervals.append(
+                    ScheduleInterval(
+                        start=start,
+                        end=end,
+                        state=interval.state,
+                        ends_at_midnight=interval.end_minute == 1440,
+                    )
+                )
+            region_name = " ".join(part.capitalize() for part in region_slug.replace("-oblast", " область").split("-"))
+            return DaySchedule(
+                region_slug=region_slug,
+                region_name=region_name,
+                queue=queue,
+                subqueue=subqueue,
+                intervals=intervals,
+                default_state="on",
+                source_url=observation.source_url,
+                schedule_date=observation.schedule_date,
+                fetched_at=observation.observed_at,
+                source_updated_at=observation.source_updated_at,
+                stale=is_cached,
+                source_name=source_names.get(observation.source_id, observation.source_id),
+                consensus_count=len(consensus.confirmed_sources),
+                consensus_verified=not consensus.is_unverified_consensus,
+                has_conflict=consensus.has_conflict,
+            )
+        return None
 
     def get_schedule(self, region_slug: str, queue: int, subqueue: int) -> DaySchedule:
+        if not isinstance(region_slug, str) or not region_slug.strip():
+            raise RegionUnavailableError("Не вказано область для отримання графіка")
+        if (
+            not isinstance(queue, int)
+            or isinstance(queue, bool)
+            or queue < 1
+            or not isinstance(subqueue, int)
+            or isinstance(subqueue, bool)
+            or subqueue < 1
+        ):
+            raise ScheduleNotFoundError("Некоректно вказано чергу")
         region_slug = _normalize_region_slug(region_slug)
+        multi_source_schedule = self._get_multi_source_schedule(
+            region_slug, queue, subqueue
+        )
+        if multi_source_schedule is not None:
+            if not multi_source_schedule.stale:
+                self._remember_schedule(multi_source_schedule)
+            return multi_source_schedule
+        if not self._multi_source_manager.config.enabled:
+            raise RegionUnavailableError("Систему отримання графіків вимкнено")
+        if (
+            not any(
+                item["enabled"]
+                for item in self._multi_source_manager.config.parsers.values()
+            )
+        ):
+            raise RegionUnavailableError("Усі джерела графіків вимкнені")
+        from parsing.coverage import SOURCE_REGION_TARGETS
+
+        legacy_route = SOURCE_REGION_TARGETS.get(region_slug, {}).get("alerts_org")
+        if not self._multi_source_manager._has_verified_route(
+            legacy_route or {}, f"{queue}.{subqueue}"
+        ):
+            raise RegionUnavailableError(
+                "Немає підтвердженого маршруту для резервного джерела"
+            )
+        try:
+            self._multi_source_manager._target(
+                region_slug, queue, subqueue, "alerts_org"
+            )
+        except ValueError as exc:
+            raise RegionUnavailableError(
+                "Для вибраної області немає підтвердженого маршруту джерела"
+            ) from exc
+        if (
+            self._multi_source_manager.was_source_considered(
+                region_slug, queue, subqueue, "alerts_org"
+            )
+            or not self._multi_source_manager.config.parsers.get(
+                "alerts_org", {}
+            ).get("enabled", False)
+            or (
+                not self._multi_source_manager.config.fallback_enabled
+                and self._multi_source_manager.config.default_source != "alerts_org"
+            )
+        ):
+            raise RegionUnavailableError(
+                "Наразі не вдалося отримати актуальний графік із доступних джерел"
+            )
         region_url = f"{BASE_URL}/{region_slug}/"
 
         html = self._fetch_url(region_url)
@@ -207,6 +337,13 @@ class AlertsParser:
 
         region_name = self._extract_region_name(source_soup, region_slug)
         schedule_date = _extract_schedule_date(source_soup, source_url)
+        if schedule_date != now_kyiv().date():
+            raise ScheduleNotFoundError("Графік не опубліковано на поточну дату")
+        source_updated_at = _extract_source_updated_at(source_soup)
+        if source_updated_at is not None:
+            update_age = now_kyiv() - source_updated_at
+            if update_age < -timedelta(minutes=5) or update_age > timedelta(hours=36):
+                raise ScheduleNotFoundError("Час оновлення графіка застарів")
         schedule = DaySchedule(
             region_slug=region_slug,
             region_name=region_name,
@@ -217,7 +354,7 @@ class AlertsParser:
             source_url=source_url,
             schedule_date=schedule_date,
             fetched_at=now_kyiv(),
-            source_updated_at=_extract_source_updated_at(source_soup),
+            source_updated_at=source_updated_at,
             confirmed_empty=confirmed_empty,
         )
         self._remember_schedule(schedule)
@@ -233,7 +370,7 @@ class AlertsParser:
         cached_at, schedule = cached
         if monotonic() - cached_at > SCHEDULE_CACHE_MAX_AGE_SECONDS:
             return None
-        if schedule.schedule_date is None or schedule.schedule_date < now_kyiv().date():
+        if schedule.schedule_date != now_kyiv().date():
             return None
         return replace(schedule, stale=True)
 
@@ -291,8 +428,9 @@ class AlertsParser:
                     return html
                 except requests.RequestException as exc:
                     status_code = getattr(getattr(exc, "response", None), "status_code", None)
-                    retryable = isinstance(exc, (requests.ConnectionError, requests.Timeout)) or (
-                        status_code == 429 or (status_code is not None and status_code >= 500)
+                    retryable = (
+                        isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                        or (status_code is not None and status_code >= 500)
                     )
                     if not retryable or attempt == 2:
                         raise RegionUnavailableError(f"Не вдалося отримати сторінку: {url}") from exc

@@ -150,7 +150,7 @@ def create_dispatcher(db: Database, parser: AlertsParser) -> Dispatcher:
     dispatcher.include_router(get_register_router(db=db, parser=parser))
     dispatcher.include_router(get_admin_router(db=db))
     dispatcher.include_router(get_graph_router(db=db, parser=parser))
-    dispatcher.include_router(get_notify_router(db=db))
+    dispatcher.include_router(get_notify_router(db=db, parser=parser))
     dispatcher.include_router(get_quiet_router(db=db))
     dispatcher.include_router(get_status_router(db=db, parser=parser))
 

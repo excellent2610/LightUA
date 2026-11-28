@@ -184,6 +184,12 @@ class LightStateScheduler:
                 schedule = await asyncio.to_thread(
                     self._parser.get_schedule, region_slug, queue, subqueue
                 )
+                if schedule.stale:
+                    logger.info(
+                        "Skipping notifications for cached schedule %s %s.%s",
+                        region_slug, queue, subqueue,
+                    )
+                    return
                 schedule.region_name = users[0].region_name
                 # Use the time of the successful response, not the time before the
                 # network request, for state and date-bound decisions.
