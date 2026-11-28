@@ -179,7 +179,14 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
                 "Недоступно через аварійні відключення",
                 telegram_id=user.telegram_id,
             )
-        except (ScheduleNotFoundError, RegionUnavailableError):
+        except (ScheduleNotFoundError, RegionUnavailableError) as exc:
+            logger.warning(
+                "Cannot confirm next warning for profile=(%s, %s.%s): %s",
+                user.region_slug,
+                user.queue,
+                user.subqueue,
+                exc,
+            )
             await ad_manager.send_with_ad(
                 message.bot,
                 message.chat.id,

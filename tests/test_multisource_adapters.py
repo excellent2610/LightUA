@@ -711,6 +711,41 @@ class ParserManagerFallbackTests(unittest.TestCase):
             self.assertEqual(selected.source_id, "mapasvitla")
             manager.close()
 
+    def test_health_cooldown_reuses_fresh_observation_not_as_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self._manager(directory, {
+                "egrafik": False,
+                "mapasvitla": True,
+                "alerts_energy": False,
+                "bezsvitla": False,
+            })
+            valid = observation(
+                "mapasvitla",
+                ConfigAndConsensusTests.SCHEDULE,
+                fetched_at=NOW,
+                source_updated_at=NOW,
+            )
+            with patch.object(
+                manager,
+                "_fetch",
+                return_value=valid,
+            ):
+                first, _, first_cached = manager.fetch_schedule(
+                    "cherkaska-oblast", 4, 2, now=NOW
+                )
+                second, _, second_cached = manager.fetch_schedule(
+                    "cherkaska-oblast",
+                    4,
+                    2,
+                    now=NOW + timedelta(seconds=30),
+                )
+
+            self.assertEqual(first.source_id, "mapasvitla")
+            self.assertEqual(second.source_id, "mapasvitla")
+            self.assertFalse(first_cached)
+            self.assertFalse(second_cached)
+            manager.close()
+
     def test_cache_rejects_invalid_and_old_results(self) -> None:
         manager = ParserManager()
         invalid = SourceScheduleObservation(

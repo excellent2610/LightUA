@@ -557,7 +557,6 @@ class ParserManager:
             if health.next_check_at is not None and now < health.next_check_at:
                 if self._is_usable_observation(latest, target, now, source_id):
                     observations.append(latest)
-                    cached_sources.add(source_id)
                 continue
             targets.append((source_id, target))
 
