@@ -69,12 +69,17 @@ def _build_notify_on_text(
     schedule=None,
 ) -> str:
     now_dt = now_kyiv()
+    show_interval = True
     if schedule is not None:
         transition = find_next_transition(schedule=schedule, now=now_dt)
         if transition is None:
             next_warning = None
         else:
             start_dt, event_type, interval = transition
+            show_interval = (
+                start_dt.astimezone(KYIV_TZ).date()
+                == now_dt.astimezone(KYIV_TZ).date()
+            )
             warning_dt = start_dt - timedelta(minutes=5)
             if warning_dt <= now_dt:
                 next_warning = None
@@ -100,11 +105,12 @@ def _build_notify_on_text(
         )
 
     warning_time, event_type, interval = next_warning
+    interval_suffix = f"\nІнтервал: {interval}" if show_interval else ""
     return (
         f"{header}\n\n"
         "Найближче попередження:\n"
-        f"{warning_time} · {event_type}\n"
-        f"Інтервал: {interval}"
+        f"{warning_time} · {event_type}"
+        f"{interval_suffix}"
     )
 
 

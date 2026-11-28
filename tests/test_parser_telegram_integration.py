@@ -181,8 +181,65 @@ class NotifyParserIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await handler(message)
 
         text = ad_manager.send_with_ad.await_args.args[2]
-        self.assertIn("21:55 · ВІДКЛЮЧЕННЯ", text)
-        self.assertIn("Інтервал: 22:00 – 24:00", text)
+        self.assertEqual(
+            text,
+            "🔔 Сповіщення увімкнено!\n\n"
+            "Черкаська область · Черга 4.2\n"
+            "Попередження за 5 хв.\n\n"
+            "Найближче попередження:\n"
+            "21:55 · ВІДКЛЮЧЕННЯ\n"
+            "Інтервал: 22:00 – 24:00",
+        )
+
+    async def test_notify_on_omits_interval_for_midnight_transition(self) -> None:
+        kyiv = ZoneInfo("Europe/Kyiv")
+        now = datetime(2026, 10, 17, 23, 49, tzinfo=kyiv)
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+            intervals=[
+                ScheduleInterval(time(0), time(10), "on"),
+                ScheduleInterval(time(10), time(0), "off", ends_at_midnight=True),
+            ],
+            schedule_date=now.date(),
+        )
+        parser = SimpleNamespace(get_schedule=Mock(return_value=schedule))
+        user = SimpleNamespace(
+            telegram_id=123,
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+        )
+        db = SimpleNamespace(
+            get_user=AsyncMock(return_value=user),
+            set_notifications=AsyncMock(return_value=True),
+        )
+        ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            bot=object(),
+            chat=SimpleNamespace(id=123),
+        )
+        with (
+            patch("handlers.notify.get_ad_manager", return_value=ad_manager),
+            patch("handlers.notify.now_kyiv", return_value=now),
+        ):
+            router = get_notify_router(db=db, parser=parser)
+            handler = router.message.handlers[1].callback
+            await handler(message)
+
+        text = ad_manager.send_with_ad.await_args.args[2]
+        self.assertEqual(
+            text,
+            "🔔 Сповіщення увімкнено!\n\n"
+            "Черкаська область · Черга 4.2\n"
+            "Попередження за 5 хв.\n\n"
+            "Найближче попередження:\n"
+            "23:55 · СВІТЛО Є",
+        )
 
     async def test_notify_on_queue_42_calculates_next_outage(self) -> None:
         today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
