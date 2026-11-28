@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from handlers.graph import send_graph_for_user
+from handlers.graph import _build_compact_graph_messages, send_graph_for_user
 from handlers.register import RegisterStates, get_router as get_register_router
 from handlers.start import get_router as get_start_router
 from handlers.notify import get_router as get_notify_router
@@ -19,6 +19,29 @@ from parsing.alerts_parser import (
     ScheduleInterval,
 )
 from parsing.regions import CITY_REGIONS, STATIC_REGIONS, fetch_regions
+
+
+class CompactGraphMessageTests(unittest.TestCase):
+    def test_compact_graph_drops_removed_warning_provenance(self) -> None:
+        full_graph_text = "\n".join(
+            (
+                "📊 Графік на сьогодні (Черкаська область · 4.2)",
+                "Поточний стан: 🟢 СВІТЛО Є",
+                "🟢 00:00 – 12:00",
+                "⚠️ Показано кешований графік. Дані можуть бути неактуальними.",
+                "⚠️ Джерела надають різні графіки. Підтвердженого результату немає.",
+                "📊 Джерело: e-grafik.pp.ua",
+            )
+        )
+
+        messages = _build_compact_graph_messages(full_graph_text, "on")
+        text = "\n".join(messages)
+
+        self.assertNotIn("Показано кешований графік", text)
+        self.assertNotIn("Джерела надають різні графіки", text)
+        self.assertIn("📊 Джерело: e-grafik.pp.ua", text)
+        self.assertIn("00:00 – 12:00", text)
+        self.assertIn("Поточний стан:", text)
 
 
 class ParserTelegramIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -68,7 +91,7 @@ class ParserTelegramIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Підтверджено 2 джерелами", text)
         parser.get_cached_schedule.assert_not_called()
 
-    async def test_graph_marks_legacy_cached_fallback(self) -> None:
+    async def test_graph_omits_cached_warning_for_legacy_fallback(self) -> None:
         today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
         cached = DaySchedule(
             region_slug="cherkaska-oblast",
@@ -85,7 +108,8 @@ class ParserTelegramIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch("handlers.graph.now_kyiv", return_value=datetime.now(ZoneInfo("Europe/Kyiv"))):
             text = await self._send_with_parser(parser)
-        self.assertIn("кешований графік", text)
+        self.assertNotIn("Показано кешований графік", text)
+        self.assertIn("📊 Джерело: alerts.org.ua", text)
         parser.get_cached_schedule.assert_called_once()
 
     async def test_graph_reports_unavailable_without_leaking_technical_error(self) -> None:

@@ -53,11 +53,33 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("Інтервали графіка відсутні", text)
         self.assertNotIn("Зараз світло", text)
 
-    def test_stale_graph_is_clearly_marked(self):
-        schedule = DaySchedule("cherkasy", "Черкаська область", 4, 2, [], stale=True)
+    def test_stale_graph_omits_warning_and_keeps_source(self):
+        schedule = DaySchedule(
+            "cherkasy", "Черкаська область", 4, 2, [], stale=True
+        )
         text = format_graph_message(schedule, "unknown")
-        self.assertIn("Показано кешований графік", text)
-        self.assertIn("Дані можуть бути неактуальними", text)
+        self.assertNotIn(
+            "⚠️ Показано кешований графік. Дані можуть бути неактуальними.",
+            text,
+        )
+        self.assertIn("📊 Джерело: alerts.org.ua", text)
+
+    def test_conflicting_graph_omits_warning_and_keeps_source(self):
+        schedule = DaySchedule(
+            "cherkasy",
+            "Черкаська область",
+            4,
+            2,
+            [],
+            source_name="e-grafik.pp.ua",
+            has_conflict=True,
+        )
+        text = format_graph_message(schedule, "unknown")
+        self.assertNotIn(
+            "⚠️ Джерела надають різні графіки. Підтвердженого результату немає.",
+            text,
+        )
+        self.assertIn("📊 Джерело: e-grafik.pp.ua", text)
 
     def test_status_displays_compact_queue_and_cross_midnight_quiet_hours(self):
         user = User(1, "cherkasy", "Черкаська область", 4, 2, True, "23:00", "07:00")

@@ -35,9 +35,11 @@ def _build_compact_graph_messages(full_graph_text: str, current_state: object) -
     green_ranges: list[str] = []
     red_ranges: list[str] = []
     provenance = [
-        line for line in lines
-        if line.startswith(("📊 Джерело:", "✅ Підтверджено", "ℹ️ Дані з", "ℹ️ Джерело не надало",
-                            "⚠️ Джерела надають", "⚠️ Показано кешований"))
+        line
+        for line in lines
+        if line.startswith(
+            ("📊 Джерело:", "✅ Підтверджено", "ℹ️ Дані з", "ℹ️ Джерело не надало")
+        )
     ]
 
     for line in lines:
