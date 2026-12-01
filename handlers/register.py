@@ -283,6 +283,7 @@ def get_router(db: Database, parser: AlertsParser | None = None) -> Router:
                 parser=parser,
                 telegram_id=telegram_id,
                 compact=True,
+                reply_markup=build_profile_keyboard(),
             )
 
     return router

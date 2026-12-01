@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, time
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, Mock, call, patch
+from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
 
 import requests
@@ -11,6 +11,8 @@ import requests
 from handlers.graph import (
     _build_compact_graph_messages,
     build_profile_keyboard,
+    format_region_outage_summary,
+    split_region_outage_summary,
     send_graph_for_user,
 )
 from handlers.register import RegisterStates, get_router as get_register_router
@@ -23,6 +25,7 @@ from parsing.alerts_parser import (
     ScheduleInterval,
 )
 from parsing.regions import CITY_REGIONS, STATIC_REGIONS, fetch_regions
+from utils.ads import TELEGRAM_MESSAGE_LIMIT, telegram_text_length
 
 
 class CompactGraphMessageTests(unittest.TestCase):
@@ -56,31 +59,231 @@ class CompactGraphMessageTests(unittest.TestCase):
             [["Область", "Черга"]],
         )
 
-
-class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
-    async def test_area_handler_uses_all_supported_profiles_for_current_region(self) -> None:
+    def test_region_summary_only_lists_outage_ranges_and_all_profiles(self) -> None:
         today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
-        schedules = {}
-        for queue, subqueue in ((1, 1), (2, 1)):
-            schedules[(queue, subqueue)] = DaySchedule(
-                region_slug="lvivska-oblast",
-                region_name="Львівська область",
-                queue=queue,
-                subqueue=subqueue,
-                intervals=[ScheduleInterval(time(0), time(12), "on")],
-                schedule_date=today,
+        schedules = [
+            (
+                1,
+                1,
+                DaySchedule(
+                    region_slug="cherkaska-oblast",
+                    region_name="Черкаська область",
+                    queue=1,
+                    subqueue=1,
+                    intervals=[
+                        ScheduleInterval(time(10), time(12), "off"),
+                        ScheduleInterval(time(12), time(14), "on"),
+                    ],
+                    schedule_date=today,
+                ),
+            ),
+            (
+                1,
+                2,
+                DaySchedule(
+                    region_slug="cherkaska-oblast",
+                    region_name="Черкаська область",
+                    queue=1,
+                    subqueue=2,
+                    intervals=[],
+                    confirmed_empty=True,
+                    schedule_date=today,
+                ),
+            ),
+        ]
+
+        text = format_region_outage_summary("Черкаська область", schedules)
+
+        self.assertIn("1.1 🔴 10:00–12:00", text)
+        self.assertIn("1.2 🟢 відключень не заплановано", text)
+        self.assertNotIn("12:00–14:00", text)
+        self.assertIn("1.2", text)
+
+    def test_summary_that_fits_remains_one_message(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=1,
+            subqueue=1,
+            intervals=[ScheduleInterval(time(10), time(12), "off")],
+            schedule_date=today,
+            consensus_count=2,
+            consensus_verified=True,
+        )
+        text = format_region_outage_summary("Черкаська область", [(1, 1, schedule)])
+
+        parts = split_region_outage_summary(text)
+
+        self.assertEqual(parts, [text])
+        self.assertLessEqual(telegram_text_length(parts[0]), TELEGRAM_MESSAGE_LIMIT)
+
+    def test_worst_case_60_profiles_splits_and_preserves_every_outage(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedules = []
+        expected_outages = 0
+        for queue in range(1, 61):
+            intervals = []
+            for hour in range(23):
+                intervals.extend(
+                    (
+                        ScheduleInterval(time(hour), time(hour, 30), "off"),
+                        ScheduleInterval(time(hour, 30), time(hour + 1), "on"),
+                    )
+                )
+            intervals.extend(
+                (
+                    ScheduleInterval(time(23), time(23, 30), "on"),
+                    ScheduleInterval(
+                        time(23, 30),
+                        time(0),
+                        "off",
+                        ends_at_midnight=True,
+                    ),
+                )
+            )
+            expected_outages += 24
+            schedules.append(
+                (
+                    queue,
+                    1,
+                    DaySchedule(
+                        region_slug="kyiv",
+                        region_name="Київ",
+                        queue=queue,
+                        subqueue=1,
+                        intervals=intervals,
+                        schedule_date=today,
+                        consensus_count=2,
+                        consensus_verified=True,
+                    ),
+                )
             )
 
+        full_text = format_region_outage_summary("Київ", schedules)
+        parts = split_region_outage_summary(full_text)
+        joined = "\n".join(parts)
+
+        twelve_profile_text = format_region_outage_summary(
+            "Черкаська область", schedules[:12]
+        )
+        twelve_profile_parts = split_region_outage_summary(twelve_profile_text)
+        self.assertGreater(
+            telegram_text_length(twelve_profile_text), TELEGRAM_MESSAGE_LIMIT
+        )
+        self.assertTrue(
+            all(
+                telegram_text_length(part) <= TELEGRAM_MESSAGE_LIMIT
+                for part in twelve_profile_parts
+            )
+        )
+        self.assertEqual(
+            {
+                line.partition(" ")[0]
+                for part in twelve_profile_parts
+                for line in part.splitlines()
+                if line.partition(" ")[0].count(".") == 1
+            },
+            {f"{queue}.1" for queue in range(1, 13)},
+        )
+
+        self.assertGreater(telegram_text_length(full_text), TELEGRAM_MESSAGE_LIMIT)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(parts))
+        self.assertTrue(
+            all(telegram_text_length(part) <= TELEGRAM_MESSAGE_LIMIT for part in parts)
+        )
+        self.assertEqual(
+            {
+                line.partition(" ")[0]
+                for line in joined.splitlines()
+                if line.partition(" ")[0].count(".") == 1
+            },
+            {f"{queue}.1" for queue in range(1, 61)},
+        )
+        self.assertEqual(joined.count("23:30–24:00"), 60)
+        self.assertEqual(sum(part.count("–") for part in parts), expected_outages)
+
+    def test_summary_splits_a_single_long_queue_only_between_intervals(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        intervals = []
+        for minute in range(0, 1440, 2):
+            intervals.append(
+                ScheduleInterval(
+                    time(minute // 60, minute % 60),
+                    time((minute + 1) // 60, (minute + 1) % 60),
+                    "off",
+                )
+            )
+            end_minute = minute + 2
+            intervals.append(
+                ScheduleInterval(
+                    time((minute + 1) // 60, (minute + 1) % 60),
+                    time(0) if end_minute == 1440 else time(end_minute // 60, end_minute % 60),
+                    "on",
+                    ends_at_midnight=end_minute == 1440,
+                )
+            )
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=1,
+            subqueue=1,
+            intervals=intervals,
+            schedule_date=today,
+            consensus_count=2,
+            consensus_verified=True,
+        )
+
+        parts = split_region_outage_summary(
+            format_region_outage_summary("Черкаська область", [(1, 1, schedule)])
+        )
+
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(telegram_text_length(part) <= TELEGRAM_MESSAGE_LIMIT for part in parts))
+        self.assertEqual(sum(part.count("00:00–00:01") for part in parts), 1)
+        self.assertTrue(any("(продовження)" in part for part in parts))
+
+    def test_unconfirmed_schedule_is_explicitly_marked(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=1,
+            subqueue=1,
+            intervals=[ScheduleInterval(time(10), time(12), "off")],
+            schedule_date=today,
+            source_name="e-grafik.pp.ua",
+            consensus_count=1,
+            consensus_verified=False,
+        )
+
+        text = format_region_outage_summary("Черкаська область", [(1, 1, schedule)])
+
+        self.assertIn("⚠️ не підтверджено кількома джерелами", text)
+
+
+class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_area_handler_uses_personal_profile_from_database(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedule = DaySchedule(
+            region_slug="lvivska-oblast",
+            region_name="Львівська область",
+            queue=2,
+            subqueue=2,
+            intervals=[ScheduleInterval(time(0), time(12), "on")],
+            schedule_date=today,
+        )
+
         parser = SimpleNamespace(
-            supported_profiles=Mock(return_value=((1, 1), (2, 1))),
-            get_schedule=Mock(side_effect=lambda region, queue, subqueue: schedules[(queue, subqueue)]),
+            get_schedule=Mock(return_value=schedule),
             get_cached_schedule=Mock(return_value=None),
         )
         user = SimpleNamespace(
             region_slug="lvivska-oblast",
             region_name="Львівська область",
-            queue=1,
-            subqueue=1,
+            queue=2,
+            subqueue=2,
         )
         db = SimpleNamespace(get_user=AsyncMock(return_value=user))
         ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
@@ -100,17 +303,14 @@ class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
             handler = router.message.handlers[1].callback
             await handler(message)
 
-        self.assertEqual(parser.get_schedule.call_count, 2)
-        self.assertEqual(
-            {call.args[1:] for call in parser.get_schedule.call_args_list},
-            {(1, 1), (2, 1)},
+        parser.get_schedule.assert_called_once_with("lvivska-oblast", 2, 2)
+        ad_manager.send_with_ad.assert_awaited_once()
+        self.assertIn("2.2", ad_manager.send_with_ad.await_args.args[2])
+        self.assertTrue(
+            ad_manager.send_with_ad.await_args.kwargs["reply_markup"].is_persistent
         )
-        ad_manager.send_with_ad.assert_has_awaits([
-            call(ANY, 123, ANY, telegram_id=456),
-            call(ANY, 123, ANY, telegram_id=456),
-        ])
 
-    async def test_queue_handler_uses_selected_profile_and_missing_profile_is_safe(self) -> None:
+    async def test_queue_handler_builds_single_area_summary_and_missing_profile_is_safe(self) -> None:
         user = SimpleNamespace(
             region_slug="cherkaska-oblast",
             region_name="Черкаська область",
@@ -119,16 +319,21 @@ class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
         )
         db = SimpleNamespace(get_user=AsyncMock(return_value=user))
         today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
-        schedule = DaySchedule(
-            region_slug="cherkaska-oblast",
-            region_name="Черкаська область",
-            queue=4,
-            subqueue=2,
-            intervals=[ScheduleInterval(time(0), time(12), "on")],
-            schedule_date=today,
-        )
+        schedules = {}
+        for queue, subqueue in ((1, 1), (1, 2), (2, 1)):
+            schedules[(queue, subqueue)] = DaySchedule(
+                region_slug="cherkaska-oblast",
+                region_name="Черкаська область",
+                queue=queue,
+                subqueue=subqueue,
+                intervals=[
+                    ScheduleInterval(time(10), time(12), "off"),
+                ],
+                schedule_date=today,
+            )
         parser = SimpleNamespace(
-            get_schedule=Mock(return_value=schedule),
+            supported_profiles=Mock(return_value=((1, 1), (1, 2), (2, 1))),
+            get_schedule=Mock(side_effect=lambda region, queue, subqueue: schedules[(queue, subqueue)]),
             get_cached_schedule=Mock(return_value=None),
         )
         ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
@@ -150,8 +355,88 @@ class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
             await queue_handler(message)
 
         missing_text = ad_manager.send_with_ad.await_args_list[-1].args[2]
-        parser.get_schedule.assert_called_once_with("cherkaska-oblast", 4, 2)
         self.assertIn("Спочатку оберіть", missing_text)
+        summary_text = ad_manager.send_with_ad.await_args_list[0].args[2]
+        self.assertIn("Черкаська Область", summary_text)
+        self.assertIn("1.1 🔴 10:00–12:00", summary_text)
+        self.assertIn("1.2 🔴 10:00–12:00", summary_text)
+        self.assertNotIn("12:00–24:00", summary_text)
+        self.assertEqual(ad_manager.send_with_ad.await_count, 2)
+
+    async def test_queue_handler_sends_all_utf16_safe_parts_with_keyboard(self) -> None:
+        user = SimpleNamespace(
+            region_slug="kyiv",
+            region_name="Київ",
+            queue=1,
+            subqueue=1,
+        )
+        db = SimpleNamespace(get_user=AsyncMock(return_value=user))
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        profiles = tuple((queue, 1) for queue in range(1, 61))
+
+        def make_schedule(region, queue, subqueue):
+            intervals = []
+            for hour in range(23):
+                intervals.extend(
+                    (
+                        ScheduleInterval(time(hour), time(hour, 30), "off"),
+                        ScheduleInterval(time(hour, 30), time(hour + 1), "on"),
+                    )
+                )
+            intervals.extend(
+                (
+                    ScheduleInterval(time(23), time(23, 30), "on"),
+                    ScheduleInterval(time(23, 30), time(0), "off", ends_at_midnight=True),
+                )
+            )
+            return DaySchedule(
+                region_slug=region,
+                region_name="Київ",
+                queue=queue,
+                subqueue=subqueue,
+                intervals=intervals,
+                schedule_date=today,
+                consensus_count=2,
+                consensus_verified=True,
+            )
+
+        parser = SimpleNamespace(
+            supported_profiles=Mock(return_value=profiles),
+            get_schedule=Mock(side_effect=make_schedule),
+        )
+        ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=456),
+            bot=object(),
+            chat=SimpleNamespace(id=123),
+        )
+
+        from handlers.graph import get_router
+
+        with (
+            patch("handlers.graph.get_ad_manager", return_value=ad_manager),
+            patch("handlers.graph.now_kyiv", return_value=datetime.now(ZoneInfo("Europe/Kyiv"))),
+        ):
+            router = get_router(db=db, parser=parser)
+            await router.message.handlers[2].callback(message)
+
+        sends = ad_manager.send_with_ad.await_args_list
+        self.assertGreater(len(sends), 1)
+        texts = [send.args[2] for send in sends]
+        self.assertTrue(all(texts))
+        self.assertTrue(
+            all(telegram_text_length(text) <= TELEGRAM_MESSAGE_LIMIT for text in texts)
+        )
+        joined = "\n".join(texts)
+        self.assertTrue(all(f"{queue}.1 🔴" in joined for queue in range(1, 61)))
+        self.assertEqual(sum(text.count("–") for text in texts), 60 * 24)
+        for send in sends:
+            markup = send.kwargs["reply_markup"]
+            self.assertTrue(markup.is_persistent)
+            self.assertEqual(
+                [[button.text for button in row] for row in markup.keyboard],
+                [["Область", "Черга"]],
+            )
 
 
 class ParserTelegramIntegrationTests(unittest.IsolatedAsyncioTestCase):

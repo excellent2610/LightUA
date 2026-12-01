@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
 
 from db.database import (
     AD_CAMPAIGN_STATISTICS_QUERY,
@@ -30,7 +31,12 @@ from lightua_statistics.code.advertising import (
     _serialize_row,
     write_advertising_csv,
 )
-from utils.ads import AdContent, AdManager
+from utils.ads import (
+    TELEGRAM_MESSAGE_LIMIT,
+    AdContent,
+    AdManager,
+    telegram_text_length,
+)
 
 
 class FakeAdDatabase:
@@ -441,6 +447,75 @@ class AdvertisingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.impressions[0][:2], ("spring", 42))
         self.assertEqual(self.db.impression_shown_at[reservation_id], delivered_at)
         self.assertIn("Ad copy", self.bot.send_message.await_args.args[1])
+
+    async def test_reply_keyboard_is_kept_on_summary_and_ad_is_separate(self) -> None:
+        keyboard = ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Область"), KeyboardButton(text="Черга")]],
+            resize_keyboard=True,
+            is_persistent=True,
+        )
+
+        await self.manager.send_with_ad(
+            self.bot,
+            42,
+            "Summary",
+            telegram_id=42,
+            reply_markup=keyboard,
+        )
+
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        main_call, ad_call = self.bot.send_message.await_args_list
+        self.assertEqual(main_call.args[1], "Summary")
+        self.assertEqual(main_call.kwargs["reply_markup"], keyboard)
+        self.assertEqual(ad_call.args[1], "Ad copy")
+        self.assertNotEqual(ad_call.kwargs["reply_markup"], keyboard)
+        self.assertLessEqual(telegram_text_length(main_call.args[1]), TELEGRAM_MESSAGE_LIMIT)
+        self.assertLessEqual(telegram_text_length(ad_call.args[1]), TELEGRAM_MESSAGE_LIMIT)
+        self.assertEqual(
+            set(self.db.impression_states.values()),
+            {"delivered_pending_record"},
+        )
+
+    async def test_ad_is_skipped_when_combined_text_would_exceed_utf16_limit(self) -> None:
+        text = "🙂" * 2044
+        self.assertEqual(telegram_text_length(text), 4088)
+
+        await self.manager.send_with_ad(
+            self.bot,
+            42,
+            text,
+            telegram_id=42,
+        )
+
+        self.bot.send_message.assert_awaited_once()
+        self.assertEqual(self.bot.send_message.await_args.args[1], text)
+        self.assertEqual(self.db.reservations, {})
+        self.assertEqual(self.db.impressions, [])
+
+    async def test_oversized_ad_does_not_replace_reply_keyboard_or_send(self) -> None:
+        self.write_ad()
+        data = json.loads(self.ad_path.read_text(encoding="utf-8"))
+        data["text"] = "🙂" * 2049
+        self.ad_path.write_text(json.dumps(data), encoding="utf-8")
+        keyboard = ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Область"), KeyboardButton(text="Черга")]],
+            resize_keyboard=True,
+            is_persistent=True,
+        )
+
+        await self.manager.send_with_ad(
+            self.bot,
+            42,
+            "Summary",
+            telegram_id=42,
+            reply_markup=keyboard,
+        )
+
+        self.bot.send_message.assert_awaited_once()
+        self.assertEqual(self.bot.send_message.await_args.args[1], "Summary")
+        self.assertEqual(self.bot.send_message.await_args.kwargs["reply_markup"], keyboard)
+        self.assertEqual(self.db.reservations, {})
+        self.assertEqual(self.db.impressions, [])
 
     async def test_delivery_state_update_retries_transient_database_error(self) -> None:
         self.db.fail_delivery_state_updates = 2

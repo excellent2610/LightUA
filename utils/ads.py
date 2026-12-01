@@ -15,7 +15,7 @@ from typing import Any, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
 from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
 from db.database import Database
 from db.models import AdCampaign
@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 AD_DELIVERY_STATE_MAX_ATTEMPTS = 5
 AD_RESERVATION_CANCEL_MAX_ATTEMPTS = 5
+TELEGRAM_MESSAGE_LIMIT = 4096
+
+
+def telegram_text_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 @dataclass(frozen=True)
@@ -359,6 +364,9 @@ class AdManager:
         fails, or this coroutine is cancelled during Telegram send, the durable
         unknown reservation is left uncounted because delivery cannot be proven.
         """
+        if telegram_text_length(text) > TELEGRAM_MESSAGE_LIMIT:
+            raise ValueError("Telegram message exceeds the 4096 UTF-16 code-unit limit")
+
         cfg = self.load_config()
         if self.db is None:
             await self._send_main(
@@ -455,6 +463,40 @@ class AdManager:
             )
             return
 
+        if isinstance(kwargs.get("reply_markup"), ReplyKeyboardMarkup):
+            if telegram_text_length(campaign.text) > TELEGRAM_MESSAGE_LIMIT:
+                logger.warning(
+                    "Skipping advertisement that exceeds Telegram message limit "
+                    "(campaign_id=%s)",
+                    campaign_id,
+                )
+                await self._cancel_reservation(reservation_id)
+                await self._send_main(
+                    bot,
+                    chat_id,
+                    text,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                    kwargs=kwargs,
+                )
+                return
+        elif telegram_text_length(f"{text}\n\n{campaign.text}") > TELEGRAM_MESSAGE_LIMIT:
+            logger.info(
+                "Skipping advertisement that would exceed Telegram message limit "
+                "(campaign_id=%s)",
+                campaign_id,
+            )
+            await self._cancel_reservation(reservation_id)
+            await self._send_main(
+                bot,
+                chat_id,
+                text,
+                parse_mode=parse_mode,
+                disable_web_page_preview=disable_web_page_preview,
+                kwargs=kwargs,
+            )
+            return
+
         try:
             await self.db.mark_ad_impression_delivery_started(reservation_id)
         except Exception:
@@ -474,14 +516,32 @@ class AdManager:
             )
             return
 
+        main_message_delivered = False
         try:
-            await bot.send_message(
-                chat_id,
-                f"{text}\n\n{campaign.text}",
-                parse_mode=parse_mode,
-                disable_web_page_preview=disable_web_page_preview,
-                **ad_kwargs,
-            )
+            if isinstance(kwargs.get("reply_markup"), ReplyKeyboardMarkup):
+                await bot.send_message(
+                    chat_id,
+                    text,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                    **kwargs,
+                )
+                main_message_delivered = True
+                await bot.send_message(
+                    chat_id,
+                    campaign.text,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                    **ad_kwargs,
+                )
+            else:
+                await bot.send_message(
+                    chat_id,
+                    f"{text}\n\n{campaign.text}",
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                    **ad_kwargs,
+                )
         except asyncio.CancelledError:
             logger.warning(
                 "Ad delivery was cancelled with an unknown Telegram outcome; "
@@ -490,6 +550,13 @@ class AdManager:
             )
             raise
         except Exception:
+            if main_message_delivered:
+                logger.exception(
+                    "Telegram could not deliver a separate ad message; "
+                    "the main message was delivered"
+                )
+                await self._cancel_reservation(reservation_id)
+                return
             logger.exception("Telegram could not deliver an ad message; retrying the main message without the ad")
             await self._cancel_reservation(reservation_id)
             await self._send_main(

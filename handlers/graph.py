@@ -11,12 +11,18 @@ from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from db.database import Database
 from parsing.alerts_parser import (
     AlertsParser,
+    DaySchedule,
     EmergencyOutageError,
     RegionUnavailableError,
     ScheduleNotFoundError,
 )
-from utils.ads import AdManager, get_ad_manager
-from utils.formatting import format_graph_message
+from utils.ads import (
+    TELEGRAM_MESSAGE_LIMIT,
+    AdManager,
+    get_ad_manager,
+    telegram_text_length,
+)
+from utils.formatting import format_graph_message, normalize_region_label
 from utils.time_utils import now_kyiv
 
 logger = logging.getLogger(__name__)
@@ -38,6 +44,126 @@ def build_profile_keyboard() -> ReplyKeyboardMarkup:
         resize_keyboard=True,
         is_persistent=True,
     )
+
+
+UKRAINIAN_MONTHS = (
+    "січня", "лютого", "березня", "квітня", "травня", "червня",
+    "липня", "серпня", "вересня", "жовтня", "листопада", "грудня",
+)
+
+
+def format_region_outage_summary(
+    region_name: str,
+    schedules: list[tuple[int, int, DaySchedule]],
+) -> str:
+    if not schedules:
+        return "ℹ️ Для вибраної області немає доступних актуальних графіків."
+
+    dates = {
+        schedule.schedule_date
+        for _, _, schedule in schedules
+        if schedule.schedule_date is not None
+    }
+    schedule_date = min(dates) if len(dates) == 1 else now_kyiv().date()
+    date_label = f"{schedule_date.day} {UKRAINIAN_MONTHS[schedule_date.month - 1]}"
+
+    lines = [
+        f"⚡ Графік відключень — {normalize_region_label(region_name)}",
+        "",
+        f"📅 {date_label}",
+        "",
+    ]
+    for queue, subqueue, schedule in schedules:
+        ranges: list[str] = []
+        for interval in schedule.intervals:
+            if interval.state != "off":
+                continue
+            end_time = (
+                "24:00"
+                if interval.ends_at_midnight
+                else interval.end.strftime("%H:%M")
+            )
+            ranges.append(f"{interval.start.strftime('%H:%M')}–{end_time}")
+
+        line = f"{queue}.{subqueue} "
+        if ranges:
+            line += "🔴 " + " · ".join(ranges)
+        else:
+            line += "🟢 відключень не заплановано"
+        if not (
+            schedule.consensus_verified
+            and schedule.consensus_count >= 2
+        ):
+            line += " ⚠️ не підтверджено кількома джерелами"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def split_region_outage_summary(
+    text: str,
+    limit: int = TELEGRAM_MESSAGE_LIMIT,
+) -> list[str]:
+    if limit < 1:
+        raise ValueError("Telegram message limit must be positive")
+    if not text:
+        return []
+    if telegram_text_length(text) <= limit:
+        return [text]
+
+    lines = text.splitlines()
+    if len(lines) < 5:
+        raise ValueError("Oversized area summary has no queue lines to split")
+    header = "\n".join(lines[:4]) + "\n"
+    if telegram_text_length(header) >= limit:
+        raise ValueError("Area summary header exceeds Telegram message limit")
+
+    max_line_length = limit - telegram_text_length(header)
+    chunks: list[str] = []
+    current_lines: list[str] = []
+
+    def finish_chunk() -> None:
+        if current_lines:
+            chunks.append(header + "\n".join(current_lines))
+            current_lines.clear()
+
+    for line in lines[4:]:
+        fragments = [line]
+        if telegram_text_length(line) > max_line_length:
+            label, separator, content = line.partition(" 🔴 ")
+            if not separator:
+                raise ValueError("An area-summary row cannot be safely split")
+            range_parts = content.split(" · ")
+            fragments = []
+            prefix = f"{label} 🔴 "
+            continuation_prefix = f"{label} 🔴 (продовження) "
+            current_fragment = prefix
+            for interval in range_parts:
+                delimiter = "" if current_fragment in {prefix, continuation_prefix} else " · "
+                candidate = f"{current_fragment}{delimiter}{interval}"
+                if telegram_text_length(candidate) > max_line_length:
+                    if current_fragment in {prefix, continuation_prefix}:
+                        raise ValueError("An outage interval cannot fit in a Telegram message")
+                    fragments.append(current_fragment)
+                    current_fragment = continuation_prefix + interval
+                else:
+                    current_fragment = candidate
+            if current_fragment not in {prefix, continuation_prefix}:
+                fragments.append(current_fragment)
+
+        for fragment in fragments:
+            candidate_lines = [*current_lines, fragment]
+            candidate = header + "\n".join(candidate_lines)
+            if telegram_text_length(candidate) <= limit:
+                current_lines.append(fragment)
+            else:
+                finish_chunk()
+                candidate = header + fragment
+                if telegram_text_length(candidate) > limit:
+                    raise ValueError("An area-summary row exceeds Telegram message limit")
+                current_lines.append(fragment)
+
+    finish_chunk()
+    return chunks
 
 
 def _build_compact_graph_messages(full_graph_text: str, current_state: object) -> list[str]:
@@ -123,18 +249,24 @@ async def send_graph_for_user(
     telegram_id: int,
     ad_manager: AdManager | None = None,
     compact: bool = False,
+    reply_markup: ReplyKeyboardMarkup | None = None,
 ) -> None:
     if ad_manager is None:
         ad_manager = get_ad_manager(db=db)
 
-    user = await db.get_user(telegram_id)
-    if user is None:
+    async def send_text(text: str) -> None:
+        kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
         await ad_manager.send_with_ad(
             message.bot,
             message.chat.id,
-            "Ви ще не зареєстровані. Використайте /start для початку.",
+            text,
             telegram_id=telegram_id,
+            **kwargs,
         )
+
+    user = await db.get_user(telegram_id)
+    if user is None:
+        await send_text("Ви ще не зареєстровані. Використайте /start для початку.")
         return
 
     try:
@@ -151,19 +283,13 @@ async def send_graph_for_user(
             compact_messages = _build_compact_graph_messages(full_graph_text=full_graph_text, current_state=current_state)
             if compact_messages:
                 for text in compact_messages:
-                    await ad_manager.send_with_ad(
-                        message.bot, message.chat.id, text, telegram_id=telegram_id
-                    )
+                    await send_text(text)
                 return
-        await ad_manager.send_with_ad(
-            message.bot, message.chat.id, full_graph_text, telegram_id=telegram_id
-        )
+        await send_text(full_graph_text)
     except EmergencyOutageError:
-        await ad_manager.send_with_ad(
-            message.bot,
-            message.chat.id,
-            "⚠️ Зафіксовано аварійні відключення. Плановий графік тимчасово може не відповідати фактичному стану.",
-            telegram_id=telegram_id,
+        await send_text(
+            "⚠️ Зафіксовано аварійні відключення. "
+            "Плановий графік тимчасово може не відповідати фактичному стану."
         )
     except ScheduleNotFoundError:
         fallback = await asyncio.to_thread(
@@ -176,14 +302,11 @@ async def send_graph_for_user(
             fallback.region_name = user.region_name
             current_state = fallback.state_at(now_kyiv())
             text = format_graph_message(schedule=fallback, current_state=current_state, now=now_kyiv())
-            await ad_manager.send_with_ad(message.bot, message.chat.id, text, telegram_id=telegram_id)
+            await send_text(text)
         else:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
+            await send_text(
                 "ℹ️ На сьогодні графік для вибраної області/черги не знайдено.\n"
-                "Ймовірно, планові відключення не застосовуються або дані ще не опубліковані.",
-                telegram_id=telegram_id,
+                "Ймовірно, планові відключення не застосовуються або дані ще не опубліковані."
             )
     except RegionUnavailableError:
         fallback = await asyncio.to_thread(
@@ -203,22 +326,14 @@ async def send_graph_for_user(
             fallback.region_name = user.region_name
             current_state = fallback.state_at(now_kyiv())
             text = format_graph_message(schedule=fallback, current_state=current_state, now=now_kyiv())
-            await ad_manager.send_with_ad(message.bot, message.chat.id, text, telegram_id=telegram_id)
+            await send_text(text)
         else:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                "⚠️ Сторінка області тимчасово недоступна. Спробуйте пізніше.",
-                telegram_id=telegram_id,
+            await send_text(
+                "⚠️ Сторінка області тимчасово недоступна. Спробуйте пізніше."
             )
     except Exception:
         logger.exception("Unexpected parser failure in /graph")
-        await ad_manager.send_with_ad(
-            message.bot,
-            message.chat.id,
-            "Сталася помилка під час отримання графіка. Спробуйте пізніше.",
-            telegram_id=telegram_id,
-        )
+        await send_text("Сталася помилка під час отримання графіка. Спробуйте пізніше.")
 
 
 def get_router(db: Database, parser: AlertsParser) -> Router:
@@ -237,6 +352,7 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
             telegram_id=message.from_user.id,
             ad_manager=ad_manager,
             compact=True,
+            reply_markup=build_profile_keyboard(),
         )
 
     @router.message(StateFilter("*"), F.text == AREA_BUTTON_TEXT)
@@ -251,84 +367,18 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
                 message.chat.id,
                 "Спочатку оберіть область і чергу командою /start.",
                 telegram_id=message.from_user.id,
+                reply_markup=build_profile_keyboard(),
             )
             return
 
-        profiles = parser.supported_profiles(user.region_slug)
-        if not profiles:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                "Для вибраної області зараз немає доступних графіків черг.",
-                telegram_id=message.from_user.id,
-            )
-            return
-
-        sent_any = False
-        for queue, subqueue in profiles:
-            try:
-                schedule = await asyncio.to_thread(
-                    parser.get_schedule,
-                    user.region_slug,
-                    queue,
-                    subqueue,
-                )
-                schedule.region_name = user.region_name
-                current_state = schedule.state_at(now_kyiv())
-                text = format_graph_message(
-                    schedule=schedule,
-                    current_state=current_state,
-                    now=now_kyiv(),
-                )
-            except EmergencyOutageError:
-                text = (
-                    f"⚠️ Черга {queue}.{subqueue}: зафіксовано аварійні "
-                    "відключення. Плановий графік тимчасово може не відповідати фактичному стану."
-                )
-            except (ScheduleNotFoundError, RegionUnavailableError):
-                fallback = await asyncio.to_thread(
-                    parser.get_cached_schedule,
-                    user.region_slug,
-                    queue,
-                    subqueue,
-                )
-                if fallback is not None:
-                    fallback.region_name = user.region_name
-                    current_state = fallback.state_at(now_kyiv())
-                    text = format_graph_message(
-                        schedule=fallback,
-                        current_state=current_state,
-                        now=now_kyiv(),
-                    )
-                else:
-                    text = (
-                        f"ℹ️ Черга {queue}.{subqueue}: графік тимчасово недоступний "
-                        "або не опублікований."
-                    )
-            except Exception:
-                logger.exception(
-                    "Unexpected parser failure while displaying area region=%s queue=%s.%s",
-                    user.region_slug,
-                    queue,
-                    subqueue,
-                )
-                text = f"ℹ️ Черга {queue}.{subqueue}: графік тимчасово недоступний."
-
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                text,
-                telegram_id=message.from_user.id,
-            )
-            sent_any = True
-
-        if not sent_any:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                "Для вибраної області графіки тимчасово недоступні.",
-                telegram_id=message.from_user.id,
-            )
+        await send_graph_for_user(
+            message=message,
+            db=db,
+            parser=parser,
+            telegram_id=message.from_user.id,
+            ad_manager=ad_manager,
+            reply_markup=build_profile_keyboard(),
+        )
 
     @router.message(StateFilter("*"), F.text == QUEUE_BUTTON_TEXT)
     async def queue_command(message: Message) -> None:
@@ -342,15 +392,70 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
                 message.chat.id,
                 "Спочатку оберіть область і чергу командою /start.",
                 telegram_id=message.from_user.id,
+                reply_markup=build_profile_keyboard(),
             )
             return
 
-        await send_graph_for_user(
-            message=message,
-            db=db,
-            parser=parser,
-            telegram_id=message.from_user.id,
-            ad_manager=ad_manager,
-        )
+        profiles = parser.supported_profiles(user.region_slug)
+        if not profiles:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Для вибраної області зараз немає доступних актуальних графіків.",
+                telegram_id=message.from_user.id,
+                reply_markup=build_profile_keyboard(),
+            )
+            return
+
+        schedules: list[tuple[int, int, DaySchedule]] = []
+        unavailable: list[tuple[int, int]] = []
+        today = now_kyiv().date()
+        for queue, subqueue in profiles:
+            try:
+                schedule = await asyncio.to_thread(
+                    parser.get_schedule,
+                    user.region_slug,
+                    queue,
+                    subqueue,
+                )
+                if (
+                    schedule.stale
+                    or schedule.schedule_date != today
+                    or (
+                        not schedule.intervals
+                        and not schedule.confirmed_empty
+                    )
+                ):
+                    unavailable.append((queue, subqueue))
+                    continue
+                schedule.region_name = user.region_name
+                schedules.append((queue, subqueue, schedule))
+            except (EmergencyOutageError, ScheduleNotFoundError, RegionUnavailableError):
+                unavailable.append((queue, subqueue))
+            except Exception:
+                logger.exception(
+                    "Unexpected parser failure while building area summary region=%s queue=%s.%s",
+                    user.region_slug,
+                    queue,
+                    subqueue,
+                )
+                unavailable.append((queue, subqueue))
+
+        if schedules:
+            text = format_region_outage_summary(user.region_name, schedules)
+        else:
+            text = "ℹ️ Для вибраної області немає доступних актуальних графіків."
+
+        if unavailable:
+            text += "\n\nℹ️ Для окремих черг дані тимчасово недоступні."
+
+        for part in split_region_outage_summary(text):
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                part,
+                telegram_id=message.from_user.id,
+                reply_markup=build_profile_keyboard(),
+            )
 
     return router
