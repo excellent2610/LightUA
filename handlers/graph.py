@@ -9,6 +9,7 @@ from aiogram.filters import Command, StateFilter
 from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
 from db.database import Database
+from db.models import User
 from parsing.alerts_parser import (
     AlertsParser,
     DaySchedule,
@@ -90,11 +91,6 @@ def format_region_outage_summary(
             line += "🔴 " + " · ".join(ranges)
         else:
             line += "🟢 відключень не заплановано"
-        if not (
-            schedule.consensus_verified
-            and schedule.consensus_count >= 2
-        ):
-            line += " ⚠️ не підтверджено кількома джерелами"
         lines.append(line)
     return "\n".join(lines)
 
@@ -254,8 +250,16 @@ async def send_graph_for_user(
     if ad_manager is None:
         ad_manager = get_ad_manager(db=db)
 
+    pending_reply_markup = reply_markup
+
     async def send_text(text: str) -> None:
-        kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
+        nonlocal pending_reply_markup
+        kwargs = (
+            {"reply_markup": pending_reply_markup}
+            if pending_reply_markup is not None
+            else {}
+        )
+        pending_reply_markup = None
         await ad_manager.send_with_ad(
             message.bot,
             message.chat.id,
@@ -340,69 +344,14 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
     router = Router(name="graph")
     ad_manager = get_ad_manager(db=db)
 
-    @router.message(Command("graph"), StateFilter("*"))
-    async def graph_command(message: Message) -> None:
-        if message.from_user is None:
-            return
-
-        await send_graph_for_user(
-            message=message,
-            db=db,
-            parser=parser,
-            telegram_id=message.from_user.id,
-            ad_manager=ad_manager,
-            compact=True,
-            reply_markup=build_profile_keyboard(),
-        )
-
-    @router.message(StateFilter("*"), F.text == AREA_BUTTON_TEXT)
-    async def area_command(message: Message) -> None:
-        if message.from_user is None:
-            return
-
-        user = await db.get_user(message.from_user.id)
-        if user is None or not user.region_slug:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                "Спочатку оберіть область і чергу командою /start.",
-                telegram_id=message.from_user.id,
-                reply_markup=build_profile_keyboard(),
-            )
-            return
-
-        await send_graph_for_user(
-            message=message,
-            db=db,
-            parser=parser,
-            telegram_id=message.from_user.id,
-            ad_manager=ad_manager,
-            reply_markup=build_profile_keyboard(),
-        )
-
-    @router.message(StateFilter("*"), F.text == QUEUE_BUTTON_TEXT)
-    async def queue_command(message: Message) -> None:
-        if message.from_user is None:
-            return
-
-        user = await db.get_user(message.from_user.id)
-        if user is None or not user.region_slug or not user.queue or not user.subqueue:
-            await ad_manager.send_with_ad(
-                message.bot,
-                message.chat.id,
-                "Спочатку оберіть область і чергу командою /start.",
-                telegram_id=message.from_user.id,
-                reply_markup=build_profile_keyboard(),
-            )
-            return
-
+    async def send_region_summary(message: Message, user: User) -> None:
         profiles = parser.supported_profiles(user.region_slug)
         if not profiles:
             await ad_manager.send_with_ad(
                 message.bot,
                 message.chat.id,
                 "Для вибраної області зараз немає доступних актуальних графіків.",
-                telegram_id=message.from_user.id,
+                telegram_id=user.telegram_id,
                 reply_markup=build_profile_keyboard(),
             )
             return
@@ -449,13 +398,73 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
         if unavailable:
             text += "\n\nℹ️ Для окремих черг дані тимчасово недоступні."
 
-        for part in split_region_outage_summary(text):
+        keyboard = build_profile_keyboard()
+        for index, part in enumerate(split_region_outage_summary(text)):
+            markup_kwargs = {"reply_markup": keyboard} if index == 0 else {}
             await ad_manager.send_with_ad(
                 message.bot,
                 message.chat.id,
                 part,
+                telegram_id=user.telegram_id,
+                **markup_kwargs,
+            )
+
+    @router.message(Command("graph"), StateFilter("*"))
+    async def graph_command(message: Message) -> None:
+        if message.from_user is None:
+            return
+
+        await send_graph_for_user(
+            message=message,
+            db=db,
+            parser=parser,
+            telegram_id=message.from_user.id,
+            ad_manager=ad_manager,
+            compact=True,
+            reply_markup=build_profile_keyboard(),
+        )
+
+    @router.message(StateFilter("*"), F.text == AREA_BUTTON_TEXT)
+    async def area_command(message: Message) -> None:
+        if message.from_user is None:
+            return
+
+        user = await db.get_user(message.from_user.id)
+        if user is None or not user.region_slug:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Спочатку оберіть область і чергу командою /start.",
                 telegram_id=message.from_user.id,
                 reply_markup=build_profile_keyboard(),
             )
+            return
+
+        await send_region_summary(message, user)
+
+    @router.message(StateFilter("*"), F.text == QUEUE_BUTTON_TEXT)
+    async def queue_command(message: Message) -> None:
+        if message.from_user is None:
+            return
+
+        user = await db.get_user(message.from_user.id)
+        if user is None or not user.region_slug or not user.queue or not user.subqueue:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Спочатку оберіть область і чергу командою /start.",
+                telegram_id=message.from_user.id,
+                reply_markup=build_profile_keyboard(),
+            )
+            return
+
+        await send_graph_for_user(
+            message=message,
+            db=db,
+            parser=parser,
+            telegram_id=message.from_user.id,
+            ad_manager=ad_manager,
+            reply_markup=build_profile_keyboard(),
+        )
 
     return router

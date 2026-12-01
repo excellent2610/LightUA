@@ -476,6 +476,29 @@ class AdvertisingTests(unittest.IsolatedAsyncioTestCase):
             {"delivered_pending_record"},
         )
 
+    async def test_keyboard_survives_separate_ad_delivery_failure(self) -> None:
+        keyboard = ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Область"), KeyboardButton(text="Черга")]],
+            resize_keyboard=True,
+            is_persistent=True,
+        )
+        self.bot.send_message.side_effect = [None, RuntimeError("ad delivery failed")]
+
+        await self.manager.send_with_ad(
+            self.bot,
+            42,
+            "Summary",
+            telegram_id=42,
+            reply_markup=keyboard,
+        )
+
+        self.assertEqual(self.bot.send_message.await_count, 2)
+        main_call, _ = self.bot.send_message.await_args_list
+        self.assertEqual(main_call.args[1], "Summary")
+        self.assertEqual(main_call.kwargs["reply_markup"], keyboard)
+        self.assertEqual(self.db.reservations, {})
+        self.assertEqual(self.db.impressions, [])
+
     async def test_ad_is_skipped_when_combined_text_would_exceed_utf16_limit(self) -> None:
         text = "🙂" * 2044
         self.assertEqual(telegram_text_length(text), 4088)
