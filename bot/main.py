@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 try:
     from bot.config import load_settings
     from bot.dispatcher import create_dispatcher
+    from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
     from db.database import Database
     from parsing.alerts_parser import AlertsParser
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
         sys.path.insert(0, str(project_root))
     from bot.config import load_settings
     from bot.dispatcher import create_dispatcher
+    from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
     from db.database import Database
     from parsing.alerts_parser import AlertsParser
@@ -176,7 +178,7 @@ async def run() -> None:
         try:
             await database.init()
             parser = AlertsParser(timeout_seconds=settings.request_timeout_seconds)
-            bot = Bot(token=settings.bot_token)
+            bot = SignedBot(token=settings.bot_token)
             dispatcher = create_dispatcher(db=database, parser=parser)
             scheduler = LightStateScheduler(
                 bot=bot,
