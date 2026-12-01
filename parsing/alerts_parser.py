@@ -177,6 +177,11 @@ class AlertsParser:
             _normalize_region_slug(region_slug), queue, subqueue
         )
 
+    def supported_profiles(self, region_slug: str) -> tuple[tuple[int, int], ...]:
+        return self._multi_source_manager.supported_profiles(
+            _normalize_region_slug(region_slug)
+        )
+
     def _get_multi_source_schedule(
         self,
         region_slug: str,

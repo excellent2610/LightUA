@@ -3,12 +3,16 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 import requests
 
-from handlers.graph import _build_compact_graph_messages, send_graph_for_user
+from handlers.graph import (
+    _build_compact_graph_messages,
+    build_profile_keyboard,
+    send_graph_for_user,
+)
 from handlers.register import RegisterStates, get_router as get_register_router
 from handlers.start import get_router as get_start_router
 from handlers.notify import get_router as get_notify_router
@@ -42,6 +46,112 @@ class CompactGraphMessageTests(unittest.TestCase):
         self.assertIn("📊 Джерело: e-grafik.pp.ua", text)
         self.assertIn("00:00 – 12:00", text)
         self.assertIn("Поточний стан:", text)
+
+    def test_profile_keyboard_has_two_persistent_reply_buttons(self) -> None:
+        keyboard = build_profile_keyboard()
+        self.assertTrue(keyboard.is_persistent)
+        self.assertTrue(keyboard.resize_keyboard)
+        self.assertEqual(
+            [[button.text for button in row] for row in keyboard.keyboard],
+            [["Область", "Черга"]],
+        )
+
+
+class PermanentProfileKeyboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_area_handler_uses_all_supported_profiles_for_current_region(self) -> None:
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedules = {}
+        for queue, subqueue in ((1, 1), (2, 1)):
+            schedules[(queue, subqueue)] = DaySchedule(
+                region_slug="lvivska-oblast",
+                region_name="Львівська область",
+                queue=queue,
+                subqueue=subqueue,
+                intervals=[ScheduleInterval(time(0), time(12), "on")],
+                schedule_date=today,
+            )
+
+        parser = SimpleNamespace(
+            supported_profiles=Mock(return_value=((1, 1), (2, 1))),
+            get_schedule=Mock(side_effect=lambda region, queue, subqueue: schedules[(queue, subqueue)]),
+            get_cached_schedule=Mock(return_value=None),
+        )
+        user = SimpleNamespace(
+            region_slug="lvivska-oblast",
+            region_name="Львівська область",
+            queue=1,
+            subqueue=1,
+        )
+        db = SimpleNamespace(get_user=AsyncMock(return_value=user))
+        ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=456),
+            bot=object(),
+            chat=SimpleNamespace(id=123),
+        )
+
+        from handlers.graph import get_router
+
+        with (
+            patch("handlers.graph.get_ad_manager", return_value=ad_manager),
+            patch("handlers.graph.now_kyiv", return_value=datetime.now(ZoneInfo("Europe/Kyiv"))),
+        ):
+            router = get_router(db=db, parser=parser)
+            handler = router.message.handlers[1].callback
+            await handler(message)
+
+        self.assertEqual(parser.get_schedule.call_count, 2)
+        self.assertEqual(
+            {call.args[1:] for call in parser.get_schedule.call_args_list},
+            {(1, 1), (2, 1)},
+        )
+        ad_manager.send_with_ad.assert_has_awaits([
+            call(ANY, 123, ANY, telegram_id=456),
+            call(ANY, 123, ANY, telegram_id=456),
+        ])
+
+    async def test_queue_handler_uses_selected_profile_and_missing_profile_is_safe(self) -> None:
+        user = SimpleNamespace(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+        )
+        db = SimpleNamespace(get_user=AsyncMock(return_value=user))
+        today = datetime.now(ZoneInfo("Europe/Kyiv")).date()
+        schedule = DaySchedule(
+            region_slug="cherkaska-oblast",
+            region_name="Черкаська область",
+            queue=4,
+            subqueue=2,
+            intervals=[ScheduleInterval(time(0), time(12), "on")],
+            schedule_date=today,
+        )
+        parser = SimpleNamespace(
+            get_schedule=Mock(return_value=schedule),
+            get_cached_schedule=Mock(return_value=None),
+        )
+        ad_manager = SimpleNamespace(send_with_ad=AsyncMock())
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=456),
+            bot=object(),
+            chat=SimpleNamespace(id=123),
+        )
+
+        from handlers.graph import get_router
+
+        with patch("handlers.graph.get_ad_manager", return_value=ad_manager):
+            router = get_router(db=db, parser=parser)
+            queue_handler = router.message.handlers[2].callback
+            with patch("handlers.graph.now_kyiv", return_value=datetime.now(ZoneInfo("Europe/Kyiv"))):
+                await queue_handler(message)
+
+            db.get_user = AsyncMock(return_value=None)
+            await queue_handler(message)
+
+        missing_text = ad_manager.send_with_ad.await_args_list[-1].args[2]
+        parser.get_schedule.assert_called_once_with("cherkaska-oblast", 4, 2)
+        self.assertIn("Спочатку оберіть", missing_text)
 
 
 class ParserTelegramIntegrationTests(unittest.IsolatedAsyncioTestCase):

@@ -4,9 +4,9 @@ import asyncio
 import logging
 import re
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
-from aiogram.types import Message
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
 from db.database import Database
 from parsing.alerts_parser import (
@@ -25,6 +25,19 @@ _HEADER_RE = re.compile(r"^📊\s+Графік на сьогодні\s+\((.+)\)$
 _STATUS_RE = re.compile(r"^Поточний стан:\s*([🟢🔴])")
 _STATUS_FULL_RE = re.compile(r"^Поточний стан:\s*(.+)$")
 _RANGE_RE = re.compile(r"^([🟢🔴])\s+(\d{2}:\d{2})\s*[-–]\s*(\d{2}:\d{2})")
+AREA_BUTTON_TEXT = "Область"
+QUEUE_BUTTON_TEXT = "Черга"
+
+
+def build_profile_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[
+            KeyboardButton(text=AREA_BUTTON_TEXT),
+            KeyboardButton(text=QUEUE_BUTTON_TEXT),
+        ]],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 def _build_compact_graph_messages(full_graph_text: str, current_state: object) -> list[str]:
@@ -224,6 +237,120 @@ def get_router(db: Database, parser: AlertsParser) -> Router:
             telegram_id=message.from_user.id,
             ad_manager=ad_manager,
             compact=True,
+        )
+
+    @router.message(StateFilter("*"), F.text == AREA_BUTTON_TEXT)
+    async def area_command(message: Message) -> None:
+        if message.from_user is None:
+            return
+
+        user = await db.get_user(message.from_user.id)
+        if user is None or not user.region_slug:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Спочатку оберіть область і чергу командою /start.",
+                telegram_id=message.from_user.id,
+            )
+            return
+
+        profiles = parser.supported_profiles(user.region_slug)
+        if not profiles:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Для вибраної області зараз немає доступних графіків черг.",
+                telegram_id=message.from_user.id,
+            )
+            return
+
+        sent_any = False
+        for queue, subqueue in profiles:
+            try:
+                schedule = await asyncio.to_thread(
+                    parser.get_schedule,
+                    user.region_slug,
+                    queue,
+                    subqueue,
+                )
+                schedule.region_name = user.region_name
+                current_state = schedule.state_at(now_kyiv())
+                text = format_graph_message(
+                    schedule=schedule,
+                    current_state=current_state,
+                    now=now_kyiv(),
+                )
+            except EmergencyOutageError:
+                text = (
+                    f"⚠️ Черга {queue}.{subqueue}: зафіксовано аварійні "
+                    "відключення. Плановий графік тимчасово може не відповідати фактичному стану."
+                )
+            except (ScheduleNotFoundError, RegionUnavailableError):
+                fallback = await asyncio.to_thread(
+                    parser.get_cached_schedule,
+                    user.region_slug,
+                    queue,
+                    subqueue,
+                )
+                if fallback is not None:
+                    fallback.region_name = user.region_name
+                    current_state = fallback.state_at(now_kyiv())
+                    text = format_graph_message(
+                        schedule=fallback,
+                        current_state=current_state,
+                        now=now_kyiv(),
+                    )
+                else:
+                    text = (
+                        f"ℹ️ Черга {queue}.{subqueue}: графік тимчасово недоступний "
+                        "або не опублікований."
+                    )
+            except Exception:
+                logger.exception(
+                    "Unexpected parser failure while displaying area region=%s queue=%s.%s",
+                    user.region_slug,
+                    queue,
+                    subqueue,
+                )
+                text = f"ℹ️ Черга {queue}.{subqueue}: графік тимчасово недоступний."
+
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                text,
+                telegram_id=message.from_user.id,
+            )
+            sent_any = True
+
+        if not sent_any:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Для вибраної області графіки тимчасово недоступні.",
+                telegram_id=message.from_user.id,
+            )
+
+    @router.message(StateFilter("*"), F.text == QUEUE_BUTTON_TEXT)
+    async def queue_command(message: Message) -> None:
+        if message.from_user is None:
+            return
+
+        user = await db.get_user(message.from_user.id)
+        if user is None or not user.region_slug or not user.queue or not user.subqueue:
+            await ad_manager.send_with_ad(
+                message.bot,
+                message.chat.id,
+                "Спочатку оберіть область і чергу командою /start.",
+                telegram_id=message.from_user.id,
+            )
+            return
+
+        await send_graph_for_user(
+            message=message,
+            db=db,
+            parser=parser,
+            telegram_id=message.from_user.id,
+            ad_manager=ad_manager,
         )
 
     return router

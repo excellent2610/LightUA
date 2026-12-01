@@ -206,6 +206,30 @@ class ParserManager:
             for source_id, target in SOURCE_REGION_TARGETS.get(region_slug, {}).items()
         )
 
+    def supported_profiles(self, region_slug: str) -> tuple[tuple[int, int], ...]:
+        if not self.config.enabled:
+            return ()
+
+        profiles: set[str] = set()
+        for source_id, target in SOURCE_REGION_TARGETS.get(region_slug, {}).items():
+            if (
+                source_id in self.adapters
+                and source_id != "alerts_org"
+                and self.config.parsers.get(source_id, {}).get("enabled", False)
+                and self._has_verified_route(target)
+            ):
+                profiles.update(
+                    set(target.get("queues", ()))
+                    & set(target.get("live_verified_queues", ()))
+                )
+
+        result: list[tuple[int, int]] = []
+        for queue_name in profiles:
+            queue, separator, subqueue = queue_name.partition(".")
+            if separator and queue.isdigit() and subqueue.isdigit():
+                result.append((int(queue), int(subqueue)))
+        return tuple(sorted(result))
+
     @staticmethod
     def _has_verified_route(
         target: dict,

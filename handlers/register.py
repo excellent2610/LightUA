@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from db.database import Database
-from handlers.graph import send_graph_for_user
+from handlers.graph import build_profile_keyboard, send_graph_for_user
 from parsing.alerts_parser import AlertsParser
 from parsing.regions import Region, fetch_regions
 from utils.formatting import normalize_region_label
@@ -273,7 +273,8 @@ def get_router(db: Database, parser: AlertsParser | None = None) -> Router:
             f"📍 {normalize_region_label(region_name)}\n"
             f"🔌 Черга {queue}.{subqueue}\n\n"
             "Графік: /graph · Сповіщення: /notify_on або /notify_off\n"
-            "Тиха година: /quiet · Профіль: /status · Довідка: /help"
+            "Тиха година: /quiet · Профіль: /status · Довідка: /help",
+            reply_markup=build_profile_keyboard(),
         )
         if parser is not None:
             await send_graph_for_user(
