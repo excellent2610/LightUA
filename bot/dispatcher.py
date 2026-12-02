@@ -11,8 +11,10 @@ from aiogram import Dispatcher
 from aiogram.types import TelegramObject, Update
 
 from db.database import Database
+from bot.autopost_scheduler import AutopostScheduler
 from handlers.graph import get_router as get_graph_router
 from handlers.admin import get_router as get_admin_router
+from handlers.autopost import get_router as get_autopost_router
 from handlers.notify import get_router as get_notify_router
 from handlers.quiet import get_router as get_quiet_router
 from handlers.register import get_router as get_register_router
@@ -142,13 +144,25 @@ class UserActivityMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
-def create_dispatcher(db: Database, parser: AlertsParser) -> Dispatcher:
+def create_dispatcher(
+    db: Database,
+    parser: AlertsParser,
+    owner_id: int | None = None,
+    autopost_scheduler: AutopostScheduler | None = None,
+) -> Dispatcher:
     dispatcher = Dispatcher()
     dispatcher.update.outer_middleware(DropDuplicateUpdatesMiddleware())
     dispatcher.update.outer_middleware(UserActivityMiddleware(db=db))
 
     dispatcher.include_router(get_register_router(db=db, parser=parser))
-    dispatcher.include_router(get_admin_router(db=db))
+    dispatcher.include_router(get_admin_router(db=db, owner_id=owner_id))
+    dispatcher.include_router(
+        get_autopost_router(
+            db=db,
+            owner_id=owner_id,
+            scheduler=autopost_scheduler,
+        )
+    )
     dispatcher.include_router(get_graph_router(db=db, parser=parser))
     dispatcher.include_router(get_notify_router(db=db, parser=parser))
     dispatcher.include_router(get_quiet_router(db=db))

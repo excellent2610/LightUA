@@ -8,6 +8,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from parsing.config import load_parser_config
 from parsing.coverage import city_source_matrix, region_source_matrix
@@ -43,6 +44,9 @@ def valid_observation(
         source_updated_at=None,
         fetch_status=FetchStatus.SUCCESS,
         intervals=INTERVALS,
+        poll_id=uuid4(),
+        is_cached=False,
+        poll_completed_at=now + timedelta(milliseconds=1),
     )
 
 

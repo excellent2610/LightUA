@@ -22,8 +22,13 @@ from db.models import (
     AD_ROTATION_STATE_TABLE_SQL,
     AD_STATISTICS_INDEXES_SQL,
     AD_USER_STATE_TABLE_SQL,
+    AUTOPOST_REGION_PROFILES,
+    AUTOPOST_SCHEMA_SQL,
     AdCampaign,
     AdStatistics,
+    AutopostConfig,
+    AutopostPreviewState,
+    AutopostPublicationMessage,
     LastState,
     NotifyTestDelivery,
     ScheduleChangeDelivery,
@@ -379,6 +384,8 @@ class Database:
                 "ALTER COLUMN updated_at TYPE TIMESTAMPTZ "
                 "USING updated_at AT TIME ZONE 'Europe/Kyiv'"
             )
+            for statement in AUTOPOST_SCHEMA_SQL:
+                await connection.execute(statement)
             async with connection.transaction():
                 await connection.execute("SELECT pg_advisory_xact_lock(hashtext('lightua.notification.schema'))")
                 await connection.execute("""
@@ -1614,6 +1621,741 @@ class Database:
             async with pool.acquire() as connection:
                 status = await connection.execute(query, *params)
         return self._extract_affected_rows(status)
+
+    @staticmethod
+    def _autopost_config_from_row(row: asyncpg.Record | None) -> AutopostConfig | None:
+        if row is None:
+            return None
+        post_time = row["post_time"]
+        return AutopostConfig(
+            id=row["id"],
+            chat_id=row["chat_id"],
+            channel_username=row["channel_username"],
+            region_slug=row["region_slug"],
+            post_time=post_time.strftime("%H:%M"),
+            enabled=row["enabled"],
+            last_published_fingerprint=row["last_published_fingerprint"],
+            last_published_schedule_date=row["last_published_schedule_date"],
+        )
+
+    async def create_autopost_config(
+        self,
+        *,
+        chat_id: int,
+        channel_username: str,
+        region_slug: str,
+        post_time: str,
+    ) -> int:
+        row = await self._fetchone(
+            """INSERT INTO autopost_configs
+                   (chat_id, channel_username, region_slug, post_time)
+               VALUES ($1, $2, $3, $4::time)
+               RETURNING id""",
+            (chat_id, channel_username, region_slug, post_time),
+        )
+        if row is None:
+            raise RuntimeError("Autopost configuration was not created")
+        return row["id"]
+
+    async def get_autopost_config(self, config_id: int) -> AutopostConfig | None:
+        row = await self._fetchone(
+            "SELECT * FROM autopost_configs WHERE id = $1",
+            (config_id,),
+        )
+        return self._autopost_config_from_row(row)
+
+    async def list_autopost_configs(self, *, enabled_only: bool = False) -> list[AutopostConfig]:
+        query = "SELECT * FROM autopost_configs"
+        if enabled_only:
+            query += " WHERE enabled"
+        query += " ORDER BY id"
+        rows = await self._fetchall(query, ())
+        return [
+            config
+            for row in rows
+            if (config := self._autopost_config_from_row(row)) is not None
+        ]
+
+    async def read_autopost_preview_state(
+        self,
+        *,
+        config_id: int,
+        schedule_date: date,
+        fingerprint: str,
+        observation_id: str | None,
+    ) -> AutopostPreviewState | None:
+        if not self._database_url:
+            raise RuntimeError("DATABASE_URL is not set")
+
+        connection = await asyncpg.connect(self._database_url, timeout=5)
+        try:
+            async with connection.transaction(readonly=True):
+                row = await connection.fetchrow(
+                    """SELECT c.id, c.region_slug, c.post_time, c.enabled,
+                              c.last_published_fingerprint,
+                              c.last_published_schedule_date,
+                              EXISTS (
+                                  SELECT 1 FROM autopost_daily_runs r
+                                  WHERE r.config_id = c.id AND r.schedule_date = $2
+                              ) AS daily_run_exists,
+                              (
+                                  SELECT r.status FROM autopost_daily_runs r
+                                  WHERE r.config_id = c.id AND r.schedule_date = $2
+                              ) AS daily_run_status,
+                              EXISTS (
+                                  SELECT 1 FROM autopost_publications p
+                                  WHERE p.config_id = c.id AND p.schedule_date = $2
+                                    AND p.schedule_fingerprint = $3
+                              ) AS fingerprint_publication_exists,
+                              COALESCE((
+                                  SELECT array_agg(p.status ORDER BY p.created_at, p.id)
+                                  FROM autopost_publications p
+                                  WHERE p.config_id = c.id AND p.schedule_date = $2
+                                    AND p.schedule_fingerprint = $3
+                              ), ARRAY[]::text[]) AS fingerprint_publication_statuses,
+                              ($4::text IS NOT NULL AND EXISTS (
+                                  SELECT 1 FROM autopost_change_observations o
+                                  WHERE o.config_id = c.id AND o.observation_id = $4
+                              )) AS observation_exists,
+                              candidate.schedule_fingerprint AS candidate_fingerprint,
+                              COALESCE(candidate.consecutive_observations, 0)
+                                  AS candidate_observations
+                       FROM autopost_configs c
+                       LEFT JOIN autopost_change_candidates candidate
+                         ON candidate.config_id = c.id
+                       WHERE c.id = $1""",
+                    config_id,
+                    schedule_date,
+                    fingerprint,
+                    observation_id,
+                )
+                if row is None:
+                    return None
+                return AutopostPreviewState(
+                    config_id=row["id"],
+                    region_slug=row["region_slug"],
+                    post_time=row["post_time"].strftime("%H:%M"),
+                    enabled=row["enabled"],
+                    last_published_fingerprint=row[
+                        "last_published_fingerprint"
+                    ],
+                    last_published_schedule_date=row[
+                        "last_published_schedule_date"
+                    ],
+                    daily_run_exists=row["daily_run_exists"],
+                    daily_run_status=row["daily_run_status"],
+                    fingerprint_publication_exists=row[
+                        "fingerprint_publication_exists"
+                    ],
+                    fingerprint_publication_statuses=tuple(
+                        row["fingerprint_publication_statuses"]
+                    ),
+                    observation_exists=row["observation_exists"],
+                    candidate_fingerprint=row["candidate_fingerprint"],
+                    candidate_observations=row["candidate_observations"],
+                )
+        finally:
+            await connection.close()
+
+    async def disable_autopost_config(self, config_id: int) -> bool:
+        return await self._execute_write(
+            """UPDATE autopost_configs
+               SET enabled = FALSE, updated_at = NOW()
+               WHERE id = $1 AND enabled""",
+            (config_id,),
+        ) == 1
+
+    async def _insert_or_get_autopost_publication(
+        self,
+        connection: asyncpg.Connection,
+        *,
+        config_id: int,
+        schedule_date: date,
+        fingerprint: str,
+        trigger_type: str,
+        payload_json: str,
+        parts: list[tuple[str, str]],
+    ) -> asyncpg.Record:
+        row = await connection.fetchrow(
+            """INSERT INTO autopost_publications
+                   (config_id, schedule_date, schedule_fingerprint, trigger_type,
+                    payload_json, part_count)
+               VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+               ON CONFLICT (config_id, schedule_date, schedule_fingerprint) DO NOTHING
+               RETURNING id, status, part_count""",
+            config_id,
+            schedule_date,
+            fingerprint,
+            trigger_type,
+            payload_json,
+            len(parts),
+        )
+        if row is None:
+            row = await connection.fetchrow(
+                """SELECT id, status, part_count
+                   FROM autopost_publications
+                   WHERE config_id = $1 AND schedule_date = $2
+                     AND schedule_fingerprint = $3
+                   FOR UPDATE""",
+                config_id,
+                schedule_date,
+                fingerprint,
+            )
+            if row is None:
+                raise RuntimeError("Autopost publication conflict could not be resolved")
+            return row
+
+        await connection.executemany(
+            """INSERT INTO autopost_publication_messages
+                   (publication_id, part_index, text, entities_json)
+               VALUES ($1, $2, $3, $4::jsonb)""",
+            [
+                (row["id"], index, text, entities_json)
+                for index, (text, entities_json) in enumerate(parts)
+            ],
+        )
+        return row
+
+    async def create_change_autopost_publication(
+        self,
+        *,
+        config_id: int,
+        schedule_date: date,
+        fingerprint: str,
+        payload_json: str,
+        parts: list[tuple[str, str]],
+    ) -> int:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                config = await connection.fetchrow(
+                    """SELECT id, region_slug FROM autopost_configs
+                       WHERE id = $1 AND enabled FOR UPDATE""",
+                    config_id,
+                )
+                if config is None:
+                    raise ValueError("Autopost configuration is not active")
+                if not AUTOPOST_REGION_PROFILES.get(config["region_slug"]):
+                    raise ValueError("Region coverage is not verified for autopost")
+                publication = await self._insert_or_get_autopost_publication(
+                    connection,
+                    config_id=config_id,
+                    schedule_date=schedule_date,
+                    fingerprint=fingerprint,
+                    trigger_type="change",
+                    payload_json=payload_json,
+                    parts=parts,
+                )
+                return publication["id"]
+
+    async def create_daily_autopost_publication(
+        self,
+        *,
+        config_id: int,
+        schedule_date: date,
+        fingerprint: str,
+        payload_json: str,
+        parts: list[tuple[str, str]],
+    ) -> tuple[int, str, bool]:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                config = await connection.fetchrow(
+                    """SELECT id, region_slug FROM autopost_configs
+                       WHERE id = $1 AND enabled FOR UPDATE""",
+                    config_id,
+                )
+                if config is None:
+                    raise ValueError("Autopost configuration is not active")
+                if not AUTOPOST_REGION_PROFILES.get(config["region_slug"]):
+                    raise ValueError("Region coverage is not verified for autopost")
+
+                existing_run = await connection.fetchrow(
+                    """SELECT r.publication_id, r.status, p.status AS publication_status
+                       FROM autopost_daily_runs r
+                       JOIN autopost_publications p ON p.id = r.publication_id
+                       WHERE r.config_id = $1 AND r.schedule_date = $2
+                       FOR UPDATE OF r""",
+                    config_id,
+                    schedule_date,
+                )
+                if existing_run is not None:
+                    return (
+                        existing_run["publication_id"],
+                        existing_run["publication_status"],
+                        False,
+                    )
+
+                publication = await self._insert_or_get_autopost_publication(
+                    connection,
+                    config_id=config_id,
+                    schedule_date=schedule_date,
+                    fingerprint=fingerprint,
+                    trigger_type="daily",
+                    payload_json=payload_json,
+                    parts=parts,
+                )
+                daily_status = (
+                    "completed" if publication["status"] == "sent"
+                    else publication["status"]
+                )
+                await connection.execute(
+                    """INSERT INTO autopost_daily_runs
+                           (config_id, schedule_date, publication_id, status)
+                       VALUES ($1, $2, $3, $4)""",
+                    config_id,
+                    schedule_date,
+                    publication["id"],
+                    daily_status,
+                )
+                return publication["id"], publication["status"], True
+
+    async def observe_autopost_candidate(
+        self,
+        *,
+        config_id: int,
+        schedule_date: date,
+        fingerprint: str,
+        observation_id: str,
+    ) -> int:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                config = await connection.fetchrow(
+                    """SELECT last_published_fingerprint, region_slug
+                       FROM autopost_configs
+                       WHERE id = $1 AND enabled FOR UPDATE""",
+                    config_id,
+                )
+                if config is None:
+                    return 0
+                if not AUTOPOST_REGION_PROFILES.get(config["region_slug"]):
+                    return 0
+                if config["last_published_fingerprint"] == fingerprint:
+                    await connection.execute(
+                        "DELETE FROM autopost_change_candidates WHERE config_id = $1",
+                        config_id,
+                    )
+                    return 0
+
+                inserted_observation = await connection.fetchrow(
+                    """INSERT INTO autopost_change_observations
+                           (config_id, observation_id, schedule_date,
+                            schedule_fingerprint)
+                       VALUES ($1, $2, $3, $4)
+                       ON CONFLICT (config_id, observation_id) DO NOTHING
+                       RETURNING observation_id""",
+                    config_id,
+                    observation_id,
+                    schedule_date,
+                    fingerprint,
+                )
+                if inserted_observation is None:
+                    prior_observation = await connection.fetchrow(
+                        """SELECT schedule_fingerprint
+                           FROM autopost_change_observations
+                           WHERE config_id = $1 AND observation_id = $2""",
+                        config_id,
+                        observation_id,
+                    )
+                    if prior_observation is None:
+                        raise RuntimeError(
+                            "Autopost observation conflict could not be resolved"
+                        )
+                    if prior_observation["schedule_fingerprint"] != fingerprint:
+                        raise RuntimeError(
+                            "Autopost observation ID was reused for a different fingerprint"
+                        )
+                    candidate = await connection.fetchrow(
+                        """SELECT schedule_fingerprint, consecutive_observations
+                           FROM autopost_change_candidates
+                           WHERE config_id = $1 FOR UPDATE""",
+                        config_id,
+                    )
+                    if (
+                        candidate is not None
+                        and candidate["schedule_fingerprint"] != fingerprint
+                    ):
+                        await connection.execute(
+                            "DELETE FROM autopost_change_candidates WHERE config_id = $1",
+                            config_id,
+                        )
+                        return 0
+                    return (
+                        candidate["consecutive_observations"]
+                        if candidate is not None
+                        else 0
+                    )
+
+                candidate = await connection.fetchrow(
+                    """SELECT schedule_date, schedule_fingerprint,
+                              consecutive_observations
+                       FROM autopost_change_candidates
+                       WHERE config_id = $1 FOR UPDATE""",
+                    config_id,
+                )
+                if (
+                    candidate is not None
+                    and candidate["schedule_fingerprint"] == fingerprint
+                ):
+                    count = min(2, candidate["consecutive_observations"] + 1)
+                    await connection.execute(
+                        """UPDATE autopost_change_candidates
+                           SET schedule_date = $2,
+                               consecutive_observations = $3, updated_at = NOW()
+                           WHERE config_id = $1""",
+                        config_id,
+                        schedule_date,
+                        count,
+                    )
+                    return count
+
+                await connection.execute(
+                    """INSERT INTO autopost_change_candidates
+                           (config_id, schedule_date, schedule_fingerprint,
+                            consecutive_observations)
+                       VALUES ($1, $2, $3, 1)
+                       ON CONFLICT (config_id) DO UPDATE SET
+                           schedule_date = EXCLUDED.schedule_date,
+                           schedule_fingerprint = EXCLUDED.schedule_fingerprint,
+                           consecutive_observations = 1,
+                           updated_at = NOW()""",
+                    config_id,
+                    schedule_date,
+                    fingerprint,
+                )
+                return 1
+
+    async def reset_autopost_candidate(self, config_id: int) -> None:
+        await self._execute_write(
+            "DELETE FROM autopost_change_candidates WHERE config_id = $1",
+            (config_id,),
+        )
+
+    async def claim_next_autopost_message(
+        self,
+        publication_id: int,
+        *,
+        lease_owner: str,
+        lease_seconds: int = 180,
+    ) -> tuple[AutopostPublicationMessage, int] | None:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                publication = await connection.fetchrow(
+                    """SELECT p.id, p.config_id, p.status, c.chat_id, c.region_slug
+                       FROM autopost_publications p
+                       JOIN autopost_configs c ON c.id = p.config_id
+                       WHERE p.id = $1 AND c.enabled
+                         AND p.schedule_date =
+                             (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+                       FOR UPDATE OF p SKIP LOCKED""",
+                    publication_id,
+                )
+                if publication is None or publication["status"] in {
+                    "sent", "unknown", "failed"
+                }:
+                    return None
+                if not AUTOPOST_REGION_PROFILES.get(publication["region_slug"]):
+                    return None
+
+                expired = await connection.fetchrow(
+                    """UPDATE autopost_publication_messages
+                       SET status = 'unknown', lease_owner = NULL, lease_until = NULL,
+                           error = COALESCE(error, 'processing lease expired'),
+                           updated_at = NOW()
+                       WHERE publication_id = $1 AND status = 'processing'
+                         AND lease_until <= NOW()
+                       RETURNING id""",
+                    publication_id,
+                )
+                if expired is not None:
+                    await connection.execute(
+                        """UPDATE autopost_publications
+                           SET status = 'unknown', updated_at = NOW()
+                           WHERE id = $1""",
+                        publication_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_daily_runs
+                           SET status = 'unknown', updated_at = NOW()
+                           WHERE publication_id = $1""",
+                        publication_id,
+                    )
+                    return None
+
+                row = await connection.fetchrow(
+                    """SELECT m.id, m.publication_id, m.part_index, m.text,
+                              m.entities_json, m.status, m.attempt_count
+                       FROM autopost_publication_messages m
+                       WHERE m.publication_id = $1
+                         AND m.status IN ('queued', 'retry_wait')
+                         AND m.available_at <= NOW()
+                         AND NOT EXISTS (
+                             SELECT 1
+                             FROM autopost_publication_messages previous
+                             WHERE previous.publication_id = m.publication_id
+                               AND previous.part_index < m.part_index
+                               AND previous.status <> 'sent'
+                         )
+                       ORDER BY m.part_index
+                       LIMIT 1
+                       FOR UPDATE OF m SKIP LOCKED""",
+                    publication_id,
+                )
+                if row is None:
+                    return None
+                row = await connection.fetchrow(
+                    """UPDATE autopost_publication_messages
+                       SET status = 'processing', attempt_count = attempt_count + 1,
+                           lease_owner = $2,
+                           lease_until = NOW() + ($3 * INTERVAL '1 second'),
+                           updated_at = NOW()
+                       WHERE id = $1
+                       RETURNING id, publication_id, part_index, text, entities_json,
+                                 status, attempt_count""",
+                    row["id"],
+                    lease_owner,
+                    lease_seconds,
+                )
+                await connection.execute(
+                    """UPDATE autopost_publications
+                       SET status = 'processing', updated_at = NOW()
+                       WHERE id = $1""",
+                    publication_id,
+                )
+                await connection.execute(
+                    """UPDATE autopost_daily_runs
+                       SET status = 'processing', updated_at = NOW()
+                       WHERE publication_id = $1""",
+                    publication_id,
+                )
+                entities_json = row["entities_json"]
+                if not isinstance(entities_json, str):
+                    import json
+                    entities_json = json.dumps(entities_json, ensure_ascii=False)
+                message = AutopostPublicationMessage(
+                    id=row["id"],
+                    publication_id=row["publication_id"],
+                    part_index=row["part_index"],
+                    text=row["text"],
+                    entities_json=entities_json,
+                    status=row["status"],
+                    attempt_count=row["attempt_count"],
+                    lease_owner=lease_owner,
+                )
+                return message, publication["chat_id"]
+
+    async def finish_autopost_message(
+        self,
+        *,
+        message_id: int,
+        lease_owner: str,
+        status: str,
+        telegram_message_id: int | None = None,
+        error: str | None = None,
+        retry_after_seconds: int = 0,
+    ) -> bool:
+        if status not in {"sent", "retry_wait", "unknown", "failed"}:
+            raise ValueError("Invalid autopost delivery result")
+        if status == "sent" and telegram_message_id is None:
+            raise ValueError("A sent message must include Telegram message_id")
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                identifiers = await connection.fetchrow(
+                    """SELECT p.config_id, m.publication_id
+                       FROM autopost_publication_messages m
+                       JOIN autopost_publications p ON p.id = m.publication_id
+                       WHERE m.id = $1""",
+                    message_id,
+                )
+                if identifiers is None:
+                    return False
+                await connection.fetchrow(
+                    "SELECT id FROM autopost_configs WHERE id = $1 FOR UPDATE",
+                    identifiers["config_id"],
+                )
+                await connection.fetchrow(
+                    "SELECT id FROM autopost_publications WHERE id = $1 FOR UPDATE",
+                    identifiers["publication_id"],
+                )
+                message = await connection.fetchrow(
+                    """SELECT publication_id
+                       FROM autopost_publication_messages
+                       WHERE id = $1 AND status = 'processing' AND lease_owner = $2
+                       FOR UPDATE""",
+                    message_id,
+                    lease_owner,
+                )
+                if message is None:
+                    return False
+                publication_id = message["publication_id"]
+                await connection.execute(
+                    """UPDATE autopost_publication_messages
+                       SET status = $3, telegram_message_id = $4, error = $5,
+                           lease_owner = NULL, lease_until = NULL,
+                           available_at = CASE WHEN $3 = 'retry_wait'
+                               THEN NOW() + ($6 * INTERVAL '1 second')
+                               ELSE available_at END,
+                           updated_at = NOW()
+                       WHERE id = $1""",
+                    message_id,
+                    lease_owner,
+                    status,
+                    telegram_message_id,
+                    error,
+                    max(1, retry_after_seconds),
+                )
+
+                if status in {"unknown", "failed"}:
+                    await connection.execute(
+                        """UPDATE autopost_publication_messages
+                           SET error = COALESCE(error, 'blocked by previous part'),
+                               updated_at = NOW()
+                           WHERE publication_id = $1 AND part_index >
+                               (SELECT part_index FROM autopost_publication_messages WHERE id = $2)
+                             AND status = 'queued'""",
+                        publication_id,
+                        message_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_publications
+                           SET status = $2, updated_at = NOW()
+                           WHERE id = $1""",
+                        publication_id,
+                        status,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_daily_runs
+                           SET status = $2, updated_at = NOW()
+                           WHERE publication_id = $1""",
+                        publication_id,
+                        status,
+                    )
+                    return True
+
+                if status == "retry_wait":
+                    await connection.execute(
+                        """UPDATE autopost_publications
+                           SET status = 'retry_wait', updated_at = NOW()
+                           WHERE id = $1""",
+                        publication_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_daily_runs
+                           SET status = 'retry_wait', updated_at = NOW()
+                           WHERE publication_id = $1""",
+                        publication_id,
+                    )
+                    return True
+
+                remaining = await connection.fetchval(
+                    """SELECT COUNT(*) FROM autopost_publication_messages
+                       WHERE publication_id = $1 AND status <> 'sent'""",
+                    publication_id,
+                )
+                if remaining == 0:
+                    await connection.execute(
+                        """UPDATE autopost_publications
+                           SET status = 'sent', updated_at = NOW()
+                           WHERE id = $1""",
+                        publication_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_daily_runs
+                           SET status = 'completed', updated_at = NOW()
+                           WHERE publication_id = $1""",
+                        publication_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_configs
+                           SET last_published_fingerprint = p.schedule_fingerprint,
+                               last_published_schedule_date = p.schedule_date,
+                               updated_at = NOW()
+                           FROM autopost_publications p
+                           WHERE p.id = $1 AND autopost_configs.id = p.config_id""",
+                        publication_id,
+                    )
+                else:
+                    await connection.execute(
+                        """UPDATE autopost_publications
+                           SET status = 'queued', updated_at = NOW()
+                           WHERE id = $1""",
+                        publication_id,
+                    )
+                    await connection.execute(
+                        """UPDATE autopost_daily_runs
+                           SET status = 'queued', updated_at = NOW()
+                           WHERE publication_id = $1""",
+                        publication_id,
+                    )
+                return True
+
+    async def recover_expired_autopost_messages(self) -> int:
+        pool = self._require_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                publications = await connection.fetch(
+                    """SELECT DISTINCT p.id, p.config_id
+                       FROM autopost_publications p
+                       JOIN autopost_publication_messages m ON m.publication_id = p.id
+                       WHERE m.status = 'processing' AND m.lease_until <= NOW()
+                       ORDER BY p.config_id, p.id"""
+                )
+                recovered_count = 0
+                for publication in publications:
+                    await connection.execute(
+                        "SELECT id FROM autopost_configs WHERE id = $1 FOR UPDATE",
+                        publication["config_id"],
+                    )
+                    await connection.execute(
+                        "SELECT id FROM autopost_publications WHERE id = $1 FOR UPDATE",
+                        publication["id"],
+                    )
+                    rows = await connection.fetch(
+                        """UPDATE autopost_publication_messages
+                           SET status = 'unknown', lease_owner = NULL, lease_until = NULL,
+                               error = COALESCE(error, 'processing lease expired during recovery'),
+                               updated_at = NOW()
+                           WHERE publication_id = $1 AND status = 'processing'
+                             AND lease_until <= NOW()
+                           RETURNING id""",
+                        publication["id"],
+                    )
+                    if rows:
+                        recovered_count += len(rows)
+                        await connection.execute(
+                            """UPDATE autopost_publications
+                               SET status = 'unknown', updated_at = NOW()
+                               WHERE id = $1""",
+                            publication["id"],
+                        )
+                        await connection.execute(
+                            """UPDATE autopost_daily_runs
+                               SET status = 'unknown', updated_at = NOW()
+                               WHERE publication_id = $1""",
+                            publication["id"],
+                        )
+                return recovered_count
+
+    async def list_dispatchable_autopost_publications(self) -> list[int]:
+        eligible_regions = [
+            slug for slug, profiles in AUTOPOST_REGION_PROFILES.items() if profiles
+        ]
+        rows = await self._fetchall(
+            """SELECT p.id
+               FROM autopost_publications p
+               JOIN autopost_configs c ON c.id = p.config_id
+               WHERE c.enabled
+                 AND c.region_slug = ANY($1::text[])
+                 AND p.schedule_date =
+                     (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+                 AND p.status IN ('queued', 'processing', 'retry_wait')
+               ORDER BY p.created_at, p.id""",
+            (eligible_regions,),
+        )
+        return [row["id"] for row in rows]
 
     async def start_ad_impression_worker(self) -> None:
         if self._ad_impression_worker is not None:

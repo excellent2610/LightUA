@@ -981,13 +981,17 @@ class AdvertisingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager._click_url(campaign, 42), campaign.url)
 
     async def test_admin_authorization_checks_telegram_user_id(self) -> None:
-        authorized_user_id = 8608243726
-
         self.assertTrue(
-            _authorized(SimpleNamespace(from_user=SimpleNamespace(id=authorized_user_id)))
+            _authorized(
+                SimpleNamespace(from_user=SimpleNamespace(id=42)),
+                owner_id=42,
+            )
         )
         self.assertFalse(
-            _authorized(SimpleNamespace(from_user=SimpleNamespace(id=1)))
+            _authorized(SimpleNamespace(from_user=SimpleNamespace(id=1)), owner_id=42)
+        )
+        self.assertFalse(
+            _authorized(SimpleNamespace(from_user=SimpleNamespace(id=42)), owner_id=None)
         )
 
     async def test_non_admin_ad_statistics_handler_does_not_query_database(self) -> None:
@@ -995,7 +999,7 @@ class AdvertisingTests(unittest.IsolatedAsyncioTestCase):
             get_ad_overall_statistics=AsyncMock(),
             get_ad_campaign_statistics=AsyncMock(),
         )
-        router = get_router(database)  # type: ignore[arg-type]
+        router = get_router(database, owner_id=42)  # type: ignore[arg-type]
         handler = next(
             item.callback
             for item in router.message.handlers
@@ -1009,6 +1013,37 @@ class AdvertisingTests(unittest.IsolatedAsyncioTestCase):
 
         await handler(message)
 
+        database.get_ad_overall_statistics.assert_not_awaited()
+        database.get_ad_campaign_statistics.assert_not_awaited()
+
+    async def test_non_owner_cannot_access_any_admin_handler(self) -> None:
+        database = SimpleNamespace(
+            get_bot_stats=AsyncMock(),
+            get_ad_overall_statistics=AsyncMock(),
+            get_ad_campaign_statistics=AsyncMock(),
+        )
+        router = get_router(database, owner_id=42)  # type: ignore[arg-type]
+        handlers = {
+            item.callback.__name__: item.callback
+            for item in router.message.handlers
+        }
+        inputs = {
+            "admin_stats": "/admin",
+            "advertising_stats": "/ads",
+            "advertising_campaign_stats": "/adstats spring",
+        }
+
+        for name, text in inputs.items():
+            with self.subTest(handler=name):
+                message = SimpleNamespace(
+                    from_user=SimpleNamespace(id=1),
+                    text=text,
+                    answer=AsyncMock(),
+                )
+                await handlers[name](message)
+                message.answer.assert_not_awaited()
+
+        database.get_bot_stats.assert_not_awaited()
         database.get_ad_overall_statistics.assert_not_awaited()
         database.get_ad_campaign_statistics.assert_not_awaited()
         message.answer.assert_not_awaited()

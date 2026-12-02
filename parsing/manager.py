@@ -3,12 +3,14 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Mapping
 from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from threading import Lock, local
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import requests
 
@@ -24,6 +26,7 @@ from parsing.health import ParserHealth
 from parsing.models import FetchStatus, SourceScheduleObservation, SourceTarget
 from parsing.normalization import KYIV_TZ, covers_full_day
 from parsing.regions import CITY_REGIONS, STATIC_REGIONS
+from parsing.source_independence import source_independence_groups_for_region
 
 
 logger = logging.getLogger(__name__)
@@ -32,9 +35,20 @@ MAX_OBSERVATION_AGE = timedelta(minutes=45)
 
 
 class ParserManager:
-    def __init__(self, *, config_path=None, timeout_seconds: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        config_path=None,
+        timeout_seconds: int | None = None,
+        source_independence_groups: Mapping[str, str] | None = None,
+    ) -> None:
         self.config_path = config_path
         self.config = load_parser_config(config_path) if config_path else load_parser_config()
+        self._source_independence_groups = (
+            None
+            if source_independence_groups is None
+            else dict(source_independence_groups)
+        )
         self._timeout_override = timeout_seconds
         if timeout_seconds is not None:
             if timeout_seconds < 1:
@@ -268,6 +282,7 @@ class ParserManager:
         started = time.monotonic()
         try:
             for attempt in range(self.config.max_retries + 1):
+                poll_id = uuid4()
                 try:
                     response = self._get_session().get(
                         target.source_url,
@@ -372,7 +387,12 @@ class ParserManager:
                         observed_at,
                         self.config.failback_success_threshold,
                     )
-                    return observation
+                    return replace(
+                        observation,
+                        poll_id=poll_id,
+                        is_cached=False,
+                        poll_completed_at=datetime.now(timezone.utc),
+                    )
                 health.record_invalid_data(observation.error_code or "invalid_data")
                 return observation
         except requests.RequestException as exc:
@@ -556,7 +576,6 @@ class ParserManager:
         targets = []
         observations: list[SourceScheduleObservation] = []
         considered_sources: set[str] = set()
-        cached_sources: set[str] = set()
         profile_key = (region_slug, queue, subqueue)
         for source_id in enabled:
             try:
@@ -580,7 +599,7 @@ class ParserManager:
             latest = self._last_observations.get(observation_key)
             if health.next_check_at is not None and now < health.next_check_at:
                 if self._is_usable_observation(latest, target, now, source_id):
-                    observations.append(latest)
+                    observations.append(replace(latest, is_cached=True))
                 continue
             targets.append((source_id, target))
 
@@ -613,8 +632,7 @@ class ParserManager:
                     self._schedule_retry(source_id, health, now)
                     previous = self._last_observations.get(profile_observation_key)
                     if self._is_usable_observation(previous, target, now, source_id):
-                        observations.append(previous)
-                        cached_sources.add(source_id)
+                        observations.append(replace(previous, is_cached=True))
                 observations.append(observation)
             except Exception:
                 logger.exception("Unexpected parser manager failure source=%s", source_id)
@@ -633,11 +651,17 @@ class ParserManager:
             source_id: item["priority"]
             for source_id, item in self.config.parsers.items()
         }
+        independence_groups = (
+            self._source_independence_groups
+            if self._source_independence_groups is not None
+            else source_independence_groups_for_region(region_slug)
+        )
         consensus = build_consensus(
             tuple(selectable_observations),
             now=now,
             min_sources=self.config.consensus_min_sources if self.config.consensus_enabled else 2**31,
             priorities=priorities,
+            source_independence_groups=independence_groups,
         )
 
         if consensus.selected is not None:
@@ -651,15 +675,19 @@ class ParserManager:
             if not consensus.has_conflict:
                 self.cache.put(consensus.selected)
             self._record_active_source(profile_key, consensus.selected.source_id, consensus.reason)
-            return consensus.selected, consensus, consensus.selected.source_id in cached_sources
+            contributors = consensus.contributors or (consensus.selected,)
+            is_cached = any(item.is_cached is not False for item in contributors)
+            return consensus.selected, consensus, is_cached
 
         valid = []
-        current_date = now.astimezone(KYIV_TZ).date()
         for item in selectable_observations:
-            if not item.is_valid or item.schedule_date != current_date:
-                continue
             try:
-                if covers_full_day(item.intervals):
+                target = self._target(
+                    region_slug, queue, subqueue, item.source_id
+                )
+                if self._is_usable_observation(
+                    item, target, now, item.source_id
+                ):
                     valid.append(item)
             except ValueError:
                 continue
@@ -670,20 +698,48 @@ class ParserManager:
                 item.source_id,
             ))
             has_conflict = consensus.has_conflict
+            selected_context = (
+                selected.region_slug,
+                selected.operator_id,
+                selected.queue,
+                selected.subqueue,
+                selected.schedule_date,
+            )
+            contributors = tuple(
+                item
+                for item in consensus.contributors
+                if (
+                    item.region_slug,
+                    item.operator_id,
+                    item.queue,
+                    item.subqueue,
+                    item.schedule_date,
+                )
+                == selected_context
+            ) or (selected,)
             fallback_result = ConsensusResult(
                 selected=selected,
                 has_conflict=has_conflict,
-                is_unverified_consensus=has_conflict,
+                is_unverified_consensus=True,
                 reason="conflicting_sources_using_highest_priority"
                 if has_conflict else "using_highest_priority_valid_source",
+                contributors=contributors,
             )
             if not has_conflict:
                 self.cache.put(selected)
             self._record_active_source(profile_key, selected.source_id, fallback_result.reason)
-            return selected, fallback_result, selected.source_id in cached_sources
+            return selected, fallback_result, any(
+                item.is_cached is not False for item in contributors
+            )
 
         if cached is not None and not consensus.has_conflict:
-            return cached, ConsensusResult(selected=cached, reason="cached"), True
+            cached_observation = replace(cached, is_cached=True)
+            return cached_observation, ConsensusResult(
+                selected=cached_observation,
+                is_unverified_consensus=True,
+                reason="cached",
+                contributors=(cached_observation,),
+            ), True
         return None, consensus, False
 
     def _schedule_retry(self, source_id: str, health: ParserHealth, now: datetime) -> None:

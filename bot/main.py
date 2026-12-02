@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 try:
     from bot.config import load_settings
     from bot.dispatcher import create_dispatcher
+    from bot.autopost_scheduler import AutopostScheduler
     from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
     from db.database import Database
@@ -28,6 +29,7 @@ except ModuleNotFoundError:
         sys.path.insert(0, str(project_root))
     from bot.config import load_settings
     from bot.dispatcher import create_dispatcher
+    from bot.autopost_scheduler import AutopostScheduler
     from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
     from db.database import Database
@@ -174,12 +176,23 @@ async def run() -> None:
         bot: Bot | None = None
         parser: AlertsParser | None = None
         scheduler: LightStateScheduler | None = None
+        autopost_scheduler: AutopostScheduler | None = None
         shadow_scheduler: ShadowScheduleScheduler | None = None
         try:
             await database.init()
             parser = AlertsParser(timeout_seconds=settings.request_timeout_seconds)
             bot = SignedBot(token=settings.bot_token)
-            dispatcher = create_dispatcher(db=database, parser=parser)
+            autopost_scheduler = AutopostScheduler(
+                bot=bot,
+                db=database,
+                parser=parser,
+            )
+            dispatcher = create_dispatcher(
+                db=database,
+                parser=parser,
+                owner_id=settings.owner_id,
+                autopost_scheduler=autopost_scheduler,
+            )
             scheduler = LightStateScheduler(
                 bot=bot,
                 db=database,
@@ -204,6 +217,7 @@ async def run() -> None:
 
             # Start the application services only after cleanup is guaranteed.
             await scheduler.start()
+            await autopost_scheduler.start()
             if shadow_scheduler is not None:
                 await shadow_scheduler.start()
             await start_web_server(database)
@@ -221,18 +235,22 @@ async def run() -> None:
                     await shadow_scheduler.stop()
             finally:
                 try:
-                    if scheduler is not None:
-                        await scheduler.stop()
+                    if autopost_scheduler is not None:
+                        await autopost_scheduler.stop()
                 finally:
                     try:
-                        if bot is not None:
-                            await bot.session.close()
+                        if scheduler is not None:
+                            await scheduler.stop()
                     finally:
                         try:
-                            if parser is not None:
-                                parser.close()
+                            if bot is not None:
+                                await bot.session.close()
                         finally:
-                            await database.close()
+                            try:
+                                if parser is not None:
+                                    parser.close()
+                            finally:
+                                await database.close()
 
 
 def main() -> None:
