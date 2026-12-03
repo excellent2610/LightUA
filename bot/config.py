@@ -6,24 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-
-def _parse_owner_id(raw_value: str | None) -> int | None:
-    if raw_value is None:
-        return None
-    raw_value = raw_value.strip()
-    if not raw_value or not raw_value.isascii() or not raw_value.isdigit():
-        return None
-    try:
-        owner_id = int(raw_value)
-    except ValueError:
-        return None
-    if not 0 < owner_id <= 9_223_372_036_854_775_807:
-        return None
-    return owner_id
-
-
-def _read_owner_id() -> int | None:
-    return _parse_owner_id(os.getenv("BOT_OWNER_ID"))
+ADMINS: list[int] = [8608243726]  # замініть на реальні Telegram user_id
 
 
 @dataclass(slots=True)
@@ -38,7 +21,6 @@ class Settings:
     shadow_kolysvitlo_enabled: bool = False
     shadow_alerts_org_enabled: bool = False
     shadow_request_timeout_seconds: int = 15
-    owner_id: int | None = None
 
 
 def _read_bool(name: str, *, default: bool) -> bool:
@@ -102,5 +84,4 @@ def load_settings() -> Settings:
         shadow_kolysvitlo_enabled=shadow_kolysvitlo_enabled,
         shadow_alerts_org_enabled=shadow_alerts_org_enabled,
         shadow_request_timeout_seconds=shadow_request_timeout_seconds,
-        owner_id=_read_owner_id(),
     )

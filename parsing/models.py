@@ -5,7 +5,6 @@ from datetime import date, datetime, timezone
 from enum import Enum
 import hashlib
 import json
-from uuid import UUID
 
 
 class FetchStatus(str, Enum):
@@ -62,24 +61,6 @@ class SourceTarget:
 
 
 @dataclass(frozen=True, slots=True)
-class PollProvenance:
-    source_id: str
-    poll_id: UUID | None
-    is_cached: bool | None
-    completed_at: datetime | None
-
-    def __post_init__(self) -> None:
-        if self.completed_at is not None:
-            if self.completed_at.tzinfo is None or self.completed_at.utcoffset() is None:
-                raise ValueError("completed_at must be timezone-aware")
-            object.__setattr__(
-                self,
-                "completed_at",
-                self.completed_at.astimezone(timezone.utc),
-            )
-
-
-@dataclass(frozen=True, slots=True)
 class SourceScheduleObservation:
     source_id: str
     region_slug: str
@@ -96,9 +77,6 @@ class SourceScheduleObservation:
     content_hash: str | None = None
     retry_after_at: datetime | None = None
     warnings: tuple[str, ...] = ()
-    poll_id: UUID | None = None
-    is_cached: bool | None = None
-    poll_completed_at: datetime | None = None
 
     @property
     def region(self) -> str:
@@ -163,11 +141,6 @@ class SourceScheduleObservation:
             or self.retry_after_at.utcoffset() is None
         ):
             raise ValueError("retry_after_at must be timezone-aware")
-        if self.poll_completed_at is not None and (
-            self.poll_completed_at.tzinfo is None
-            or self.poll_completed_at.utcoffset() is None
-        ):
-            raise ValueError("poll_completed_at must be timezone-aware")
         object.__setattr__(
             self, "observed_at", self.observed_at.astimezone(timezone.utc)
         )
@@ -182,12 +155,6 @@ class SourceScheduleObservation:
                 self,
                 "retry_after_at",
                 self.retry_after_at.astimezone(timezone.utc),
-            )
-        if self.poll_completed_at is not None:
-            object.__setattr__(
-                self,
-                "poll_completed_at",
-                self.poll_completed_at.astimezone(timezone.utc),
             )
         if self.fetch_status is FetchStatus.SUCCESS and self.retry_after_at is not None:
             raise ValueError("Successful observations cannot have a retry deadline")

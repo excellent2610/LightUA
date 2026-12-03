@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from threading import Lock
@@ -12,7 +11,6 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
-from parsing.models import PollProvenance
 from utils.time_utils import KYIV_TZ, now_kyiv
 
 
@@ -131,7 +129,6 @@ class DaySchedule:
     consensus_count: int = 0
     consensus_verified: bool = False
     has_conflict: bool = False
-    poll_provenance: tuple[PollProvenance, ...] | None = None
 
     def state_at(self, moment: datetime) -> str:
         local_time = moment.astimezone(KYIV_TZ).time()
@@ -147,12 +144,7 @@ class DaySchedule:
 
 
 class AlertsParser:
-    def __init__(
-        self,
-        timeout_seconds: int = 15,
-        *,
-        source_independence_groups: Mapping[str, str] | None = None,
-    ) -> None:
+    def __init__(self, timeout_seconds: int = 15) -> None:
         self.timeout_seconds = timeout_seconds
         self._page_cache: dict[str, tuple[float, str]] = {}
         self._page_cache_lock = Lock()
@@ -169,10 +161,7 @@ class AlertsParser:
             }
         )
         from parsing.manager import ParserManager
-        self._multi_source_manager = ParserManager(
-            timeout_seconds=timeout_seconds,
-            source_independence_groups=source_independence_groups,
-        )
+        self._multi_source_manager = ParserManager(timeout_seconds=timeout_seconds)
 
     def close(self) -> None:
         self._multi_source_manager.close()
@@ -203,13 +192,6 @@ class AlertsParser:
             region_slug, queue, subqueue
         )
         if observation is not None:
-            contributors = consensus.contributors or (observation,)
-            consensus_verified = (
-                not consensus.is_unverified_consensus
-                and not consensus.has_conflict
-                and len(consensus.confirmed_sources) >= 2
-                and observation.source_id in consensus.confirmed_sources
-            )
             source_names = {
                 "egrafik": "e-grafik.pp.ua",
                 "mapasvitla": "mapasvitla.com.ua",
@@ -243,21 +225,11 @@ class AlertsParser:
                 schedule_date=observation.schedule_date,
                 fetched_at=observation.observed_at,
                 source_updated_at=observation.source_updated_at,
-                stale=is_cached
-                or any(item.is_cached is not False for item in contributors),
+                stale=is_cached,
                 source_name=source_names.get(observation.source_id, observation.source_id),
                 consensus_count=len(consensus.confirmed_sources),
-                consensus_verified=consensus_verified,
+                consensus_verified=not consensus.is_unverified_consensus,
                 has_conflict=consensus.has_conflict,
-                poll_provenance=tuple(
-                    PollProvenance(
-                        source_id=item.source_id,
-                        poll_id=item.poll_id,
-                        is_cached=item.is_cached,
-                        completed_at=item.poll_completed_at,
-                    )
-                    for item in contributors
-                ),
             )
         return None
 

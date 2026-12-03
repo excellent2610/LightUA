@@ -7,6 +7,7 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
+from bot.config import ADMINS
 from db.database import Database
 from db.models import AdStatistics
 from utils.ads import click_tracking_configured, get_ad_manager
@@ -16,12 +17,8 @@ _SUPPORTED_PERIODS = {1, 7, 30}
 _TELEGRAM_MESSAGE_LIMIT = 3800
 
 
-def _authorized(message: Message, owner_id: int | None) -> bool:
-    return (
-        owner_id is not None
-        and message.from_user is not None
-        and message.from_user.id == owner_id
-    )
+def _authorized(message: Message) -> bool:
+    return message.from_user is not None and message.from_user.id in ADMINS
 
 
 def _period_from_command(message: Message, *, has_campaign: bool) -> tuple[int | None, str | None]:
@@ -97,12 +94,12 @@ async def _answer_in_chunks(message: Message, text: str) -> None:
         await message.answer(text)
 
 
-def get_router(db: Database, *, owner_id: int | None = None) -> Router:
+def get_router(db: Database) -> Router:
     router = Router()
 
     @router.message(Command("admin"))
     async def admin_stats(message: Message) -> None:
-        if not _authorized(message, owner_id):
+        if not _authorized(message):
             return
 
         try:
@@ -117,14 +114,13 @@ def get_router(db: Database, *, owner_id: int | None = None) -> Router:
             f"🆕 Нових сьогодні: {stats['new_today']}\n"
             f"🔥 Активних за 24 год: {stats['active_24h']}\n\n"
             "Реклама: /ads [all|1|7|30]\n"
-            "Кампанія: /adstats <id> [all|1|7|30]\n"
-            "Автопостинг: /autopost"
+            "Кампанія: /adstats <id> [all|1|7|30]"
         )
         await message.answer(text)
 
     @router.message(Command("ads"))
     async def advertising_stats(message: Message) -> None:
-        if not _authorized(message, owner_id):
+        if not _authorized(message):
             return
         days, error = _period_from_command(message, has_campaign=False)
         if error:
@@ -153,7 +149,7 @@ def get_router(db: Database, *, owner_id: int | None = None) -> Router:
 
     @router.message(Command("adstats"))
     async def advertising_campaign_stats(message: Message) -> None:
-        if not _authorized(message, owner_id):
+        if not _authorized(message):
             return
         parts = (message.text or "").split(maxsplit=2)
         if len(parts) < 2:

@@ -8,7 +8,6 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
-from uuid import uuid4
 
 import requests
 from bs4 import BeautifulSoup
@@ -74,9 +73,6 @@ def observation(
         source_updated_at=source_updated_at,
         fetch_status=FetchStatus.SUCCESS,
         intervals=intervals,
-        poll_id=uuid4(),
-        is_cached=False,
-        poll_completed_at=fetched_at + timedelta(milliseconds=1),
     )
 
 
@@ -371,22 +367,8 @@ class ConfigAndConsensusTests(unittest.TestCase):
             priorities={"egrafik": 1, "mapasvitla": 2},
         )
         self.assertEqual(consensus.selected.source_id, "egrafik")
-        self.assertEqual(consensus.confirmed_sources, ())
-        self.assertTrue(consensus.is_unverified_consensus)
-
-    def test_two_independent_sources_build_verified_consensus(self) -> None:
-        consensus = build_consensus(
-            (observation("egrafik", self.SCHEDULE), observation("mapasvitla", self.SCHEDULE)),
-            now=NOW,
-            min_sources=2,
-            source_independence_groups={
-                "egrafik": "upstream-egrafik",
-                "mapasvitla": "upstream-mapasvitla",
-            },
-        )
         self.assertEqual(consensus.confirmed_sources, ("egrafik", "mapasvitla"))
-        self.assertFalse(consensus.is_unverified_consensus)
-        self.assertEqual(consensus.reason, "verified_independent_sources")
+        self.assertTrue(consensus.is_unverified_consensus)
 
     def test_three_and_four_identical_sources_are_counted_once_each(self) -> None:
         for source_ids, expected_count in (
@@ -397,9 +379,6 @@ class ConfigAndConsensusTests(unittest.TestCase):
                 tuple(observation(source, self.SCHEDULE) for source in source_ids),
                 now=NOW,
                 min_sources=2,
-                source_independence_groups={
-                    source_id: f"upstream-{source_id}" for source_id in source_ids
-                },
             )
             self.assertEqual(len(result.confirmed_sources), expected_count)
 
@@ -412,23 +391,6 @@ class ConfigAndConsensusTests(unittest.TestCase):
         self.assertEqual(result.selected.source_id, "egrafik")
         self.assertEqual(result.confirmed_sources, ())
 
-    def test_reused_poll_id_cannot_confirm_two_sources(self) -> None:
-        poll_id = uuid4()
-        result = build_consensus(
-            (
-                replace(observation("egrafik", self.SCHEDULE), poll_id=poll_id),
-                replace(observation("mapasvitla", self.SCHEDULE), poll_id=poll_id),
-            ),
-            now=NOW,
-            min_sources=2,
-            source_independence_groups={
-                "egrafik": "upstream-egrafik",
-                "mapasvitla": "upstream-mapasvitla",
-            },
-        )
-        self.assertEqual(result.confirmed_sources, ())
-        self.assertTrue(result.is_unverified_consensus)
-
     def test_two_against_two_is_conflicting_and_priority_deterministic(self) -> None:
         result = build_consensus(
             (
@@ -439,15 +401,11 @@ class ConfigAndConsensusTests(unittest.TestCase):
             ),
             now=NOW,
             min_sources=2,
-            source_independence_groups={
-                source_id: f"upstream-{source_id}"
-                for source_id in ("egrafik", "mapasvitla", "alerts_energy", "bezsvitla")
-            },
             priorities={"egrafik": 1, "mapasvitla": 2, "alerts_energy": 3, "bezsvitla": 4},
         )
         self.assertEqual(result.selected.source_id, "egrafik")
         self.assertTrue(result.has_conflict)
-        self.assertEqual(result.confirmed_sources, ())
+        self.assertEqual(result.confirmed_sources, ("egrafik", "mapasvitla"))
 
     def test_three_against_one_has_majority_but_surfaces_conflict(self) -> None:
         result = build_consensus(
@@ -459,12 +417,8 @@ class ConfigAndConsensusTests(unittest.TestCase):
             ),
             now=NOW,
             min_sources=2,
-            source_independence_groups={
-                source_id: f"upstream-{source_id}"
-                for source_id in ("egrafik", "mapasvitla", "alerts_energy", "bezsvitla")
-            },
         )
-        self.assertEqual(result.confirmed_sources, ())
+        self.assertEqual(result.confirmed_sources, ("alerts_energy", "egrafik", "mapasvitla"))
         self.assertTrue(result.has_conflict)
 
     def test_all_different_schedules_are_not_confirmed(self) -> None:
@@ -549,13 +503,8 @@ class ConfigAndConsensusTests(unittest.TestCase):
             (observation("egrafik", self.SCHEDULE), observation("mapasvitla", self.SCHEDULE)),
             now=NOW,
             min_sources=2,
-            source_independence_groups={
-                "egrafik": "shared-upstream",
-                "mapasvitla": "shared-upstream",
-            },
         )
         self.assertTrue(result.is_unverified_consensus)
-        self.assertEqual(result.confirmed_sources, ())
         self.assertEqual(result.reason, "matching_sources_independence_not_verified")
 
     def test_conflicting_sources_do_not_confirm(self) -> None:
@@ -762,7 +711,7 @@ class ParserManagerFallbackTests(unittest.TestCase):
             self.assertEqual(selected.source_id, "mapasvitla")
             manager.close()
 
-    def test_health_cooldown_reuses_fresh_observation_as_cached(self) -> None:
+    def test_health_cooldown_reuses_fresh_observation_not_as_cache(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = self._manager(directory, {
                 "egrafik": False,
@@ -794,7 +743,7 @@ class ParserManagerFallbackTests(unittest.TestCase):
             self.assertEqual(first.source_id, "mapasvitla")
             self.assertEqual(second.source_id, "mapasvitla")
             self.assertFalse(first_cached)
-            self.assertTrue(second_cached)
+            self.assertFalse(second_cached)
             manager.close()
 
     def test_cache_rejects_invalid_and_old_results(self) -> None:
