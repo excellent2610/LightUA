@@ -1,0 +1,427 @@
+from __future__ import annotations
+
+import logging
+
+from aiogram import Router, F
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from bot.config import ADMINS
+from autopost.database import AutopostDatabase
+from autopost.service import AutopostService
+
+logger = logging.getLogger(__name__)
+
+
+def _authorized(user_id: int | None) -> bool:
+    return user_id is not None and user_id in ADMINS
+
+
+def _owner_authorized(user_id: int | None) -> bool:
+    return user_id is not None and bool(ADMINS) and user_id == ADMINS[0]
+
+
+def get_router(*, service: AutopostService, database: AutopostDatabase) -> Router:
+    router = Router(name="autopost")
+    pending_channel: set[int] = set()
+
+    def menu() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Статус", callback_data="autopost:status"),
+                InlineKeyboardButton(text="Preview", callback_data="autopost:preview"),
+            ],
+            [
+                InlineKeyboardButton(text="Змінити канал", callback_data="autopost:channel"),
+                InlineKeyboardButton(text="Test", callback_data="autopost:test"),
+            ],
+            [
+                InlineKeyboardButton(text="Пауза", callback_data="autopost:pause"),
+                InlineKeyboardButton(text="Відновити", callback_data="autopost:resume"),
+            ],
+            [
+                InlineKeyboardButton(text="Live увімкнути", callback_data="autopost:enable_live"),
+                InlineKeyboardButton(text="Live вимкнути", callback_data="autopost:disable_live"),
+            ],
+        ])
+
+    @router.message(Command("autopost"))
+    async def autopost_menu(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        scheduler = await database.get_scheduler()
+        channel = await database.get_channel()
+        mode = "LIVE" if scheduler["live_enabled"] else "PREVIEW/TEST"
+        target = "не налаштовано" if not channel else str(channel["channel_id"])
+        await message.answer(
+            f"Autopost\nРежим: {mode}\nКанал: {target}\nLive: {'увімкнено' if scheduler['live_enabled'] else 'вимкнено'}",
+            reply_markup=menu(),
+        )
+
+    @router.message(Command("autopost_status"))
+    async def status(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        scheduler = await database.get_scheduler()
+        channel = await database.get_channel()
+        history = await database.history(5)
+        await message.answer(
+            "Autopost status\n"
+            f"Live: {'enabled' if scheduler['live_enabled'] else 'disabled'}\n"
+            f"Paused: {'yes' if scheduler['paused'] else 'no'}\n"
+            f"Channel: {channel['channel_id'] if channel else 'not configured'}\n"
+            f"Recent attempts: {len(history)}",
+            reply_markup=menu(),
+        )
+
+    @router.message(Command("autopost_preview"))
+    async def preview(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        result = await service.preview()
+        if not result.ok:
+            codes = ", ".join(issue.code for issue in result.issues)
+            await message.answer(f"Preview заблоковано: {codes}")
+        else:
+            await message.answer(result.text or "", parse_mode="HTML")
+
+    @router.message(Command("autopost_test"))
+    async def test_post(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        ok, code, delivery = await service.test_publish()
+        if ok:
+            await message.answer(
+                f"Test успішно надіслано у канал {delivery['channel_id']} "
+                f"(message_id={delivery['message_id']}).",
+            )
+        else:
+            await message.answer(f"Test заблоковано або не надіслано: {code}")
+
+    @router.message(Command("autopost_delivery_test"))
+    async def delivery_test(message: Message) -> None:
+        user_id = message.from_user.id if message.from_user else None
+        if not _owner_authorized(user_id):
+            return
+        try:
+            ok, code, delivery = await service.delivery_smoke_test()
+        except Exception:
+            logger.exception("Autopost delivery smoke test failed before a delivery result was recorded")
+            await message.answer(
+                "Delivery test не виконано через внутрішню помилку. "
+                "Перевірте Autopost PostgreSQL та логи."
+            )
+            return
+        if ok:
+            await message.answer(
+                f"Технічну перевірку надіслано в канал {delivery['channel_id']} "
+                f"(message_id={delivery['message_id']}). Бойову публікацію не виконано."
+            )
+        else:
+            await message.answer(f"Delivery test не надіслано: {code}.")
+
+    @router.message(Command("autopost_channel"))
+    async def channel_command(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) == 2:
+            await _set_channel_value(message, parts[1].strip())
+            return
+        pending_channel.add(message.chat.id)
+        await message.answer(
+            "Надішліть @username, numeric chat_id або перешліть повідомлення з каналу.",
+        )
+
+    async def _set_channel_value(message: Message, value: str) -> None:
+        try:
+            if value.startswith("@"):
+                channel_id: str | int = value
+            else:
+                channel_id = int(value)
+        except ValueError:
+            await message.answer("CHANNEL_NOT_CONFIGURED: очікується @username або numeric chat_id.")
+            return
+        try:
+            chat = await service.bot.get_chat(channel_id)
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            pending_channel.discard(message.chat.id)
+            logger.warning("Autopost channel validation failed: %s", type(exc).__name__)
+            await message.answer(
+                f"Новий канал не збережено: CHANNEL_NOT_ACCESSIBLE "
+                f"({type(exc).__name__}). Старий канал залишився активним."
+            )
+            return
+        except Exception as exc:
+            pending_channel.discard(message.chat.id)
+            logger.exception("Unexpected Autopost channel validation failure")
+            await message.answer(
+                "Новий канал не збережено: CHANNEL_NOT_ACCESSIBLE. "
+                "Старий канал залишився активним."
+            )
+            return
+        ok, code, channel = await service.set_channel(chat.id)
+        pending_channel.discard(message.chat.id)
+        if ok:
+            await message.answer(
+                f"Канал перевірено і збережено: {channel['title']} ({channel['channel_id']})."
+            )
+        else:
+            await message.answer(f"Новий канал не збережено: {code}")
+
+    @router.message(Command("autopost_schedule"))
+    async def schedule_status(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        scheduler = await database.get_scheduler()
+        await message.answer(
+            f"Розклад: {scheduler['cron_hint']}\n"
+            f"{'Призупинено' if scheduler['paused'] else 'Активно'}"
+        )
+
+    @router.message(Command("autopost_pause"))
+    async def pause(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await database.set_scheduler(paused=True)
+        await message.answer("Автоматична публікація призупинена.")
+
+    @router.message(Command("autopost_resume"))
+    async def resume(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await database.set_scheduler(paused=False)
+        await message.answer("Автоматичну публікацію відновлено для дозволених режимів.")
+
+    @router.message(Command("autopost_history"))
+    async def history(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        rows = await database.history()
+        if not rows:
+            await message.answer("Історія Autopost порожня.")
+            return
+        lines = ["Історія Autopost:"]
+        for row in rows[:10]:
+            lines.append(
+                f"{row['created_at']:%Y-%m-%d %H:%M} · {row['mode']} · "
+                f"{row['status']} · channel={row['channel_id']} "
+                f"· {row['error_code'] or '-'}"
+            )
+        await message.answer("\n".join(lines))
+
+    @router.message(Command("autopost_test_history"))
+    async def test_history(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        rows = await database.test_history()
+        if not rows:
+            await message.answer("Історія Test Autopost порожня.")
+            return
+        lines = ["Історія Test:"]
+        for row in rows[:20]:
+            lines.append(
+                f"{row['tested_at']:%Y-%m-%d %H:%M} · channel={row['channel_id']} "
+                f"· {row['status']} · {row['error_code'] or '-'}"
+            )
+        await message.answer("\n".join(lines))
+
+    @router.message(Command("autopost_uncertain"))
+    async def uncertain(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        rows = await database.uncertain_attempts()
+        if not rows:
+            await message.answer("UNCERTAIN attempts відсутні.")
+            return
+        lines = ["UNCERTAIN attempts:"]
+        for row in rows:
+            lines.append(
+                f"#{row['id']} · {row['created_at']:%Y-%m-%d %H:%M} "
+                f"· channel={row['channel_id']} · key={row['content_key'] or '-'} "
+                f"· {row['error_code'] or '-'}"
+            )
+        lines.append(
+            "Закриття: /autopost_close_uncertain <id> CLOSE_WITHOUT_RESEND "
+            "або MARK_SENT_AFTER_CHECK"
+        )
+        await message.answer("\n".join(lines))
+
+    @router.message(Command("autopost_close_uncertain"))
+    async def close_uncertain(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        parts = (message.text or "").split()
+        if len(parts) < 3:
+            await message.answer(
+                "Використання: /autopost_close_uncertain <id> "
+                "CLOSE_WITHOUT_RESEND|MARK_SENT_AFTER_CHECK"
+            )
+            return
+        try:
+            attempt_id = int(parts[1])
+        except ValueError:
+            await message.answer("Некоректний attempt ID.")
+            return
+        decision = parts[2].upper()
+        if decision not in {"CLOSE_WITHOUT_RESEND", "MARK_SENT_AFTER_CHECK"}:
+            await message.answer("Некоректне рішення UNCERTAIN.")
+            return
+        if decision == "MARK_SENT_AFTER_CHECK":
+            await message.answer(
+                "MARK_SENT_AFTER_CHECK вимагає окремої ручної перевірки Telegram-повідомлення."
+            )
+        closed = await database.close_uncertain(
+            attempt_id=attempt_id,
+            admin_user_id=message.from_user.id,
+            decision=decision,
+            note="Admin decision from /autopost_close_uncertain",
+        )
+        await message.answer(
+            f"UNCERTAIN #{attempt_id} закрито рішенням {decision}."
+            if closed
+            else f"UNCERTAIN #{attempt_id} не знайдено або вже вирішено."
+        )
+
+    @router.message(Command("autopost_coverage"))
+    async def coverage(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await message.answer(
+            "COVERAGE_MANIFEST_NOT_VERIFIED\n"
+            "Повний Manifest не підтверджено. Загальноукраїнська публікація заблокована."
+        )
+
+    @router.message(Command("autopost_enable_live"))
+    async def enable_live(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        nonce = await database.create_live_confirmation(
+            admin_user_id=message.from_user.id,
+            ttl_seconds=300,
+        )
+        confirmation = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Підтвердити увімкнення Live",
+                callback_data=f"autopost:confirm_enable_live:{nonce}",
+            )
+        ]])
+        await message.answer(
+            "УВАГА: увімкнення Live потребує окремого підтвердження власника.",
+            reply_markup=confirmation,
+        )
+
+    @router.message(Command("autopost_disable_live"))
+    async def disable_live(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await database.set_scheduler(live_enabled=False)
+        await message.answer("Live вимкнено.")
+
+    @router.message(Command("autopost_settings"))
+    async def settings(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await message.answer("Налаштування доступні через /autopost_channel та /autopost_schedule.")
+
+    @router.message(F.forward_from_chat)
+    async def forwarded_channel(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        if message.chat.id not in pending_channel:
+            return
+        chat = message.forward_from_chat
+        if chat is None:
+            await message.answer("Не вдалося визначити канал із пересланого повідомлення.")
+            return
+        try:
+            ok, code, channel = await service.set_channel(chat.id)
+        except Exception as exc:
+            logger.exception("Forwarded Autopost channel validation failed")
+            pending_channel.discard(message.chat.id)
+            await message.answer(
+                "Новий канал не збережено: CHANNEL_NOT_ACCESSIBLE. "
+                "Старий канал залишився активним."
+            )
+            return
+        pending_channel.discard(message.chat.id)
+        if ok:
+            await message.answer(f"Канал перевірено і збережено: {channel['title']} ({channel['channel_id']}).")
+        else:
+            await message.answer(f"Новий канал не збережено: {code}")
+
+    @router.message(F.text)
+    async def pending_channel_text(message: Message) -> None:
+        if message.chat.id not in pending_channel:
+            return
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await _set_channel_value(message, (message.text or "").strip())
+
+    @router.callback_query(F.data.startswith("autopost:"))
+    async def callbacks(callback: CallbackQuery) -> None:
+        if not _authorized(callback.from_user.id):
+            await callback.answer("Доступ заборонено.", show_alert=True)
+            return
+        action = (callback.data or "").split(":", 1)[1]
+        if action == "preview":
+            result = await service.preview()
+            await callback.message.answer(
+                result.text if result.ok else "Preview заблоковано: " + ", ".join(i.code for i in result.issues)
+            )
+        elif action == "test":
+            ok, code, delivery = await service.test_publish()
+            await callback.message.answer(
+                f"Test успішно надіслано ({delivery['channel_id']})." if ok
+                else f"Test не надіслано: {code}"
+            )
+        elif action == "channel":
+            pending_channel.add(callback.message.chat.id)
+            await callback.message.answer("Надішліть @username або numeric chat_id. Також можна переслати повідомлення.")
+        elif action == "pause":
+            await database.set_scheduler(paused=True)
+            await callback.message.answer("Автоматична публікація призупинена.")
+        elif action == "resume":
+            await database.set_scheduler(paused=False)
+            await callback.message.answer("Автоматичну публікацію відновлено.")
+        elif action == "enable_live":
+            nonce = await database.create_live_confirmation(
+                admin_user_id=callback.from_user.id,
+                ttl_seconds=300,
+            )
+            confirmation = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="Підтвердити увімкнення Live",
+                    callback_data=f"autopost:confirm_enable_live:{nonce}",
+                )
+            ]])
+            await callback.message.answer(
+                "УВАГА: підтвердьте окремо увімкнення бойового Live.",
+                reply_markup=confirmation,
+            )
+        elif action.startswith("confirm_enable_live"):
+            parts = (callback.data or "").split(":")
+            nonce = parts[2] if len(parts) >= 3 else ""
+            consumed = await database.consume_live_confirmation(
+                nonce=nonce,
+                admin_user_id=callback.from_user.id,
+            )
+            if not consumed:
+                await callback.message.answer(
+                    "Live-підтвердження недійсне, прострочене або вже використане."
+                )
+                await callback.answer()
+                return
+            await callback.message.answer(
+                "Live увімкнено явним підтвердженням власника. "
+                "Загальна публікація все одно буде Strict-блокуватися до підтвердження Manifest."
+            )
+        elif action == "disable_live":
+            await database.set_scheduler(live_enabled=False)
+            await callback.message.answer("Live вимкнено.")
+        else:
+            await callback.answer("Unknown Autopost action.")
+        await callback.answer()
+
+    return router

@@ -142,7 +142,10 @@ class UserActivityMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
-def create_dispatcher(db: Database, parser: AlertsParser) -> Dispatcher:
+def create_dispatcher(
+    db: Database,
+    parser: AlertsParser,
+) -> Dispatcher:
     dispatcher = Dispatcher()
     dispatcher.update.outer_middleware(DropDuplicateUpdatesMiddleware())
     dispatcher.update.outer_middleware(UserActivityMiddleware(db=db))

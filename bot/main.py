@@ -149,6 +149,17 @@ async def configure_bot_commands(bot: Bot) -> None:
             BotCommand(command="quiet", description="Тиха година"),
             BotCommand(command="status", description="Профіль"),
             BotCommand(command="help", description="Довідка"),
+            BotCommand(command="autopost", description="Меню Autopost"),
+            BotCommand(command="autopost_status", description="Статус Autopost"),
+            BotCommand(command="autopost_preview", description="Preview Autopost"),
+            BotCommand(command="autopost_test", description="Тестове повідомлення"),
+            BotCommand(command="autopost_test_history", description="Історія тестів Autopost"),
+            BotCommand(command="autopost_uncertain", description="UNCERTAIN Autopost"),
+            BotCommand(command="autopost_channel", description="Змінити канал Autopost"),
+            BotCommand(command="autopost_schedule", description="Розклад Autopost"),
+            BotCommand(command="autopost_history", description="Історія Autopost"),
+            BotCommand(command="autopost_coverage", description="Coverage Autopost"),
+            BotCommand(command="autopost_delivery_test", description="Технічний тест доставки"),
         ]
     )
 
@@ -175,11 +186,42 @@ async def run() -> None:
         parser: AlertsParser | None = None
         scheduler: LightStateScheduler | None = None
         shadow_scheduler: ShadowScheduleScheduler | None = None
+        autopost_db = None
+        autopost_reader = None
         try:
             await database.init()
             parser = AlertsParser(timeout_seconds=settings.request_timeout_seconds)
             bot = SignedBot(token=settings.bot_token)
             dispatcher = create_dispatcher(db=database, parser=parser)
+            import os
+            autopost_database_url = os.getenv("AUTOPOST_DATABASE_URL", "").strip()
+            if autopost_database_url:
+                try:
+                    from autopost.database import AutopostDatabase
+                    from autopost.reader import ReadOnlySnapshotReader
+                    from autopost.service import AutopostService
+                    from autopost.admin import get_router as get_autopost_router
+
+                    autopost_db = AutopostDatabase(autopost_database_url)
+                    await autopost_db.open()
+                    read_url = os.getenv(
+                        "AUTOPOST_READ_DATABASE_URL",
+                        "",
+                    ).strip()
+                    if not read_url:
+                        raise RuntimeError("Read-only Autopost database URL is not configured")
+                    autopost_reader = ReadOnlySnapshotReader(read_url)
+                    await autopost_reader.open()
+                    autopost_service = AutopostService(
+                        bot=bot,
+                        reader=autopost_reader,
+                        database=autopost_db,
+                    )
+                    dispatcher.include_router(
+                        get_autopost_router(service=autopost_service, database=autopost_db)
+                    )
+                except Exception:
+                    logger.exception("Could not initialize Autopost; continuing without Autopost router")
             scheduler = LightStateScheduler(
                 bot=bot,
                 db=database,
@@ -232,7 +274,15 @@ async def run() -> None:
                             if parser is not None:
                                 parser.close()
                         finally:
-                            await database.close()
+                            try:
+                                if autopost_reader is not None:
+                                    await autopost_reader.close()
+                            finally:
+                                try:
+                                    if autopost_db is not None:
+                                        await autopost_db.close()
+                                finally:
+                                    await database.close()
 
 
 def main() -> None:
