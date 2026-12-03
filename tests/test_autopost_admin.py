@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -172,6 +173,15 @@ class AutopostCommandMenuTests(unittest.TestCase):
 
 
 class AutopostStartupTests(unittest.TestCase):
+    def test_procfile_starts_only_one_long_polling_bot_process(self):
+        procfile = Path(__file__).resolve().parents[1] / "Procfile"
+        process_definitions = [
+            line.strip()
+            for line in procfile.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(process_definitions, ["web: python bot/main.py"])
+
     def test_router_registers_only_after_both_databases_initialize(self):
         async def scenario():
             bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
