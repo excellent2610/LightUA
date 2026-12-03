@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, Awaitable, Callable
 
-from aiogram import Router, F
+from aiogram import BaseMiddleware, Router, F
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, TelegramObject
 
 from bot.config import ADMINS
 from autopost.database import AutopostDatabase
@@ -22,8 +23,50 @@ def _owner_authorized(user_id: int | None) -> bool:
     return user_id is not None and bool(ADMINS) and user_id == ADMINS[0]
 
 
+class AutopostCommandErrorMiddleware(BaseMiddleware):
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        try:
+            return await handler(event, data)
+        except Exception as exc:
+            if not isinstance(event, Message):
+                raise
+            text = (event.text or "").strip()
+            command = (
+                text.split(maxsplit=1)[0].split("@", maxsplit=1)[0]
+                if text
+                else "<non-text>"
+            )
+            user_id = event.from_user.id if event.from_user else None
+            logger.error(
+                "Autopost message handler failed: command=%s user_id=%s error_type=%s",
+                command,
+                user_id,
+                type(exc).__name__,
+            )
+            try:
+                await event.answer(
+                    "Autopost: команда не виконана через внутрішню помилку. "
+                    "Перевірте налаштування та логи."
+                )
+            except Exception as response_exc:
+                logger.error(
+                    "Could not send Autopost command error response: "
+                    "command=%s user_id=%s error_type=%s",
+                    command,
+                    user_id,
+                    type(response_exc).__name__,
+                )
+            return None
+
+
 def get_router(*, service: AutopostService, database: AutopostDatabase) -> Router:
     router = Router(name="autopost")
+    router.message.middleware(AutopostCommandErrorMiddleware())
     pending_channel: set[int] = set()
 
     def menu() -> InlineKeyboardMarkup:

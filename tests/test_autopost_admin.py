@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aiogram import Bot
+from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommandScopeChat,
@@ -19,8 +19,9 @@ from aiogram.types import (
 )
 
 from autopost.admin import get_router
+from bot.config import ADMINS
 from bot.dispatcher import create_dispatcher
-from bot.main import configure_bot_commands, register_autopost_router
+from bot.main import configure_bot_commands, initialize_autopost, register_autopost_router
 from handlers.admin import get_router as get_admin_router
 
 
@@ -152,6 +153,206 @@ class AutopostCommandMenuTests(unittest.TestCase):
         self.assertEqual(bot.set_my_commands.await_count, 3)
         self.assertEqual(logger.exception.call_count, 3)
 
+    def test_admin_scope_is_cleared_when_router_is_unavailable(self):
+        async def scenario():
+            bot = SimpleNamespace(set_my_commands=AsyncMock())
+            await configure_bot_commands(
+                bot,
+                admin_ids=[8608243726],
+                autopost_available=False,
+            )
+            return bot
+
+        bot = asyncio.run(scenario())
+        admin_commands = {
+            command.command
+            for command in bot.set_my_commands.await_args_list[1].args[0]
+        }
+        self.assertFalse(any(command.startswith("autopost") for command in admin_commands))
+
+
+class AutopostStartupTests(unittest.TestCase):
+    def test_router_registers_only_after_both_databases_initialize(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = Dispatcher()
+            database = AsyncMock()
+            reader = AsyncMock()
+            service = AsyncMock()
+            with (
+                patch("autopost.database.AutopostDatabase", return_value=database),
+                patch("autopost.reader.ReadOnlySnapshotReader", return_value=reader),
+                patch("autopost.service.AutopostService", return_value=service),
+            ):
+                result = await initialize_autopost(
+                    dispatcher,
+                    bot,
+                    database_url="postgresql://autopost",
+                    read_database_url="postgresql://readonly",
+                )
+            await bot.session.close()
+            return result, database, reader, dispatcher
+
+        (database, reader, router), database_mock, reader_mock, dispatcher = asyncio.run(
+            scenario()
+        )
+        self.assertIs(database, database_mock)
+        self.assertIs(reader, reader_mock)
+        self.assertIsNotNone(router)
+        self.assertIn(router, dispatcher.sub_routers)
+        database_mock.open.assert_awaited_once()
+        reader_mock.open.assert_awaited_once()
+
+    def test_missing_readonly_database_url_skips_initialization_explicitly(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            with (
+                patch("autopost.database.AutopostDatabase") as database_class,
+                patch("autopost.reader.ReadOnlySnapshotReader") as reader_class,
+                patch("bot.main.logging.getLogger") as get_logger,
+            ):
+                result = await initialize_autopost(
+                    Dispatcher(),
+                    bot,
+                    database_url="postgresql://autopost",
+                    read_database_url="",
+                )
+                logger = get_logger.return_value
+            await bot.session.close()
+            return result, database_class, reader_class, logger
+
+        result, database_class, reader_class, logger = asyncio.run(scenario())
+        self.assertEqual(result, (None, None, None))
+        database_class.assert_not_called()
+        reader_class.assert_not_called()
+        self.assertIn("AUTOPOST_READ_DATABASE_URL", logger.error.call_args.args[0])
+
+    def test_missing_autopost_database_url_does_not_fall_back_to_other_database(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            with (
+                patch("autopost.database.AutopostDatabase") as database_class,
+                patch("autopost.reader.ReadOnlySnapshotReader") as reader_class,
+                patch("bot.main.logging.getLogger") as get_logger,
+            ):
+                result = await initialize_autopost(
+                    Dispatcher(),
+                    bot,
+                    database_url="",
+                    read_database_url="postgresql://readonly",
+                )
+                logger = get_logger.return_value
+            await bot.session.close()
+            return result, database_class, reader_class, logger
+
+        result, database_class, reader_class, logger = asyncio.run(scenario())
+        self.assertEqual(result, (None, None, None))
+        database_class.assert_not_called()
+        reader_class.assert_not_called()
+        self.assertIn("AUTOPOST_DATABASE_URL", logger.error.call_args.args[0])
+
+    def test_database_initialization_failure_is_logged_without_dsn(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = Dispatcher()
+            database = AsyncMock()
+            database.open.side_effect = RuntimeError(
+                "connection refused for postgresql://secret"
+            )
+            reader = AsyncMock()
+            with (
+                patch("autopost.database.AutopostDatabase", return_value=database),
+                patch("autopost.reader.ReadOnlySnapshotReader", return_value=reader),
+                patch("bot.main.logging.getLogger") as get_logger,
+            ):
+                result = await initialize_autopost(
+                    dispatcher,
+                    bot,
+                    database_url="postgresql://secret",
+                    read_database_url="postgresql://readonly",
+                )
+                logger = get_logger.return_value
+            await bot.session.close()
+            return result, database, reader, dispatcher, logger
+
+        result, database, reader, dispatcher, logger = asyncio.run(scenario())
+        self.assertEqual(result, (None, None, None))
+        database.open.assert_awaited_once()
+        reader.open.assert_not_awaited()
+        reader.close.assert_awaited_once()
+        database.close.assert_awaited_once()
+        self.assertEqual(dispatcher.sub_routers, [])
+        self.assertIn("RuntimeError", logger.error.call_args.args[2])
+        self.assertIn("connection refused", logger.error.call_args.args[-1])
+        self.assertNotIn("postgresql://secret", str(logger.error.call_args.args))
+
+    def test_reader_initialization_failure_closes_open_database_and_reader(self):
+        async def scenario():
+            dispatcher = Dispatcher()
+            database = AsyncMock()
+            reader = AsyncMock()
+            reader.open.side_effect = RuntimeError("read pool refused connection")
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            with (
+                patch("autopost.database.AutopostDatabase", return_value=database),
+                patch("autopost.reader.ReadOnlySnapshotReader", return_value=reader),
+                patch("bot.main.logging.getLogger") as get_logger,
+            ):
+                result = await initialize_autopost(
+                    dispatcher,
+                    bot,
+                    database_url="postgresql://autopost-secret",
+                    read_database_url="postgresql://readonly-secret",
+                )
+                logger = get_logger.return_value
+            await bot.session.close()
+            return result, database, reader, dispatcher, logger
+
+        result, database, reader, dispatcher, logger = asyncio.run(scenario())
+        self.assertEqual(result, (None, None, None))
+        database.open.assert_awaited_once()
+        reader.open.assert_awaited_once()
+        reader.close.assert_awaited_once()
+        database.close.assert_awaited_once()
+        self.assertEqual(dispatcher.sub_routers, [])
+        self.assertIn("read pool refused connection", logger.error.call_args.args[-1])
+        self.assertNotIn("postgresql://", str(logger.error.call_args.args))
+
+    def test_failure_after_both_databases_open_closes_both_resources(self):
+        async def scenario():
+            dispatcher = Dispatcher()
+            database = AsyncMock()
+            reader = AsyncMock()
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            with (
+                patch("autopost.database.AutopostDatabase", return_value=database),
+                patch("autopost.reader.ReadOnlySnapshotReader", return_value=reader),
+                patch("autopost.service.AutopostService", return_value=AsyncMock()),
+                patch(
+                    "bot.main.register_autopost_router",
+                    side_effect=RuntimeError("router wiring failed"),
+                ),
+                patch("bot.main.logging.getLogger") as get_logger,
+            ):
+                result = await initialize_autopost(
+                    dispatcher,
+                    bot,
+                    database_url="postgresql://autopost-secret",
+                    read_database_url="postgresql://readonly-secret",
+                )
+                logger = get_logger.return_value
+            await bot.session.close()
+            return result, database, reader, dispatcher, logger
+
+        result, database, reader, dispatcher, logger = asyncio.run(scenario())
+        self.assertEqual(result, (None, None, None))
+        database.open.assert_awaited_once()
+        reader.open.assert_awaited_once()
+        reader.close.assert_awaited_once()
+        database.close.assert_awaited_once()
+        self.assertEqual(dispatcher.sub_routers, [])
+        self.assertIn("router wiring failed", logger.error.call_args.args[-1])
+
 
 class AutopostCommandRoutingTests(unittest.TestCase):
     def setUp(self):
@@ -177,15 +378,12 @@ class AutopostCommandRoutingTests(unittest.TestCase):
             for update_id, command in enumerate(AUTOPOST_COMMAND_HANDLERS, start=1):
                 await dispatcher.feed_update(
                     bot,
-                    _make_update(bot, update_id, 101, f"/{command}"),
+                    _make_update(bot, update_id, 8608243726, f"/{command}"),
                 )
             await bot.session.close()
             return bot, dispatcher
 
-        with (
-            patch("autopost.admin.ADMINS", [101, 202]),
-            patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram_api,
-        ):
+        with patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram_api:
             bot, dispatcher = asyncio.run(scenario())
         autopost_router = dispatcher.sub_routers[-1]
         self.assertEqual(autopost_router.name, "autopost")
@@ -213,7 +411,7 @@ class AutopostCommandRoutingTests(unittest.TestCase):
             return None
 
         with (
-            patch("autopost.admin.ADMINS", [101, 202]),
+            patch("autopost.admin.ADMINS", [8608243726]),
             patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram_api,
         ):
             asyncio.run(scenario())
@@ -223,6 +421,36 @@ class AutopostCommandRoutingTests(unittest.TestCase):
         self.service.delivery_smoke_test.assert_not_awaited()
         self.database.set_scheduler.assert_not_awaited()
         self.database.set_channel.assert_not_awaited()
+
+    def test_handler_database_errors_are_logged_and_return_a_visible_error(self):
+        async def scenario():
+            self.database.get_scheduler.side_effect = RuntimeError("secret connection detail")
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = create_dispatcher(db=self.database, parser=AsyncMock())
+            register_autopost_router(
+                dispatcher,
+                service=self.service,
+                database=self.database,
+            )
+            await dispatcher.feed_update(
+                bot,
+                _make_update(bot, 1, 8608243726, "/autopost_status"),
+            )
+            await bot.session.close()
+
+        with (
+            patch.object(Bot, "__call__", new_callable=AsyncMock) as telegram_api,
+            patch("autopost.admin.logger.error") as log_error,
+        ):
+            asyncio.run(scenario())
+        telegram_api.assert_awaited_once()
+        self.assertIn("Autopost: команда не виконана", telegram_api.await_args.args[0].text)
+        self.assertIn("RuntimeError", str(log_error.call_args))
+        self.assertNotIn("secret connection detail", str(log_error.call_args))
+
+    def test_configured_telegram_admin_id_is_authorized(self):
+        self.assertEqual(ADMINS, [8608243726])
+        self.assertIn("autopost_status", _command_map(self.router))
 
     def test_admin_command_and_autopost_routes_do_not_conflict(self):
         async def scenario():

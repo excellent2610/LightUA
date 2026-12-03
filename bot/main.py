@@ -14,6 +14,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefaul
 
 if TYPE_CHECKING:
     from autopost.database import AutopostDatabase
+    from autopost.reader import ReadOnlySnapshotReader
     from autopost.service import AutopostService
     from bot.shadow_scheduler import ShadowScheduleScheduler
 
@@ -154,9 +155,92 @@ def register_autopost_router(
     return router
 
 
+def _safe_autopost_error_detail(error: BaseException, *secrets: str) -> str:
+    detail = str(error).replace("\n", " ").replace("\r", " ")
+    for secret in secrets:
+        if secret:
+            detail = detail.replace(secret, "<redacted>")
+    return detail or type(error).__name__
+
+
+async def initialize_autopost(
+    dispatcher: Dispatcher,
+    bot: Bot,
+    *,
+    database_url: str,
+    read_database_url: str,
+) -> tuple[AutopostDatabase | None, ReadOnlySnapshotReader | None, Router | None]:
+    logger = logging.getLogger(__name__)
+    if not database_url:
+        logger.error(
+            "Autopost router not registered: AUTOPOST_DATABASE_URL is not configured"
+        )
+        return None, None, None
+    if not read_database_url:
+        logger.error(
+            "Autopost router not registered: AUTOPOST_READ_DATABASE_URL is not configured"
+        )
+        return None, None, None
+
+    from autopost.database import AutopostDatabase
+    from autopost.reader import ReadOnlySnapshotReader
+    from autopost.service import AutopostService
+
+    database: AutopostDatabase | None = None
+    reader: ReadOnlySnapshotReader | None = None
+    stage = "Autopost database initialization"
+    try:
+        database = AutopostDatabase(database_url)
+        reader = ReadOnlySnapshotReader(read_database_url)
+        await database.open()
+        stage = "read-only snapshot database initialization"
+        await reader.open()
+        service = AutopostService(bot=bot, reader=reader, database=database)
+        stage = "Autopost router registration"
+        router = register_autopost_router(
+            dispatcher,
+            service=service,
+            database=database,
+        )
+    except BaseException as exc:
+        for resource_name, resource in (
+            ("read-only snapshot reader", reader),
+            ("Autopost database", database),
+        ):
+            if resource is None:
+                continue
+            try:
+                await resource.close()
+            except Exception as cleanup_exc:
+                logger.error(
+                    "Could not close %s after failed initialization "
+                    "(error_type=%s; reason=%s)",
+                    resource_name,
+                    type(cleanup_exc).__name__,
+                    _safe_autopost_error_detail(
+                        cleanup_exc,
+                        database_url,
+                        read_database_url,
+                    ),
+                )
+        if not isinstance(exc, Exception):
+            raise
+        logger.error(
+            "Autopost initialization failed during %s; router not registered "
+            "(error_type=%s; reason=%s)",
+            stage,
+            type(exc).__name__,
+            _safe_autopost_error_detail(exc, database_url, read_database_url),
+        )
+        return None, None, None
+    return database, reader, router
+
+
 async def configure_bot_commands(
     bot: Bot,
     admin_ids: Sequence[int] | None = None,
+    *,
+    autopost_available: bool = True,
 ) -> None:
     logger = logging.getLogger(__name__)
     user_commands = [
@@ -198,8 +282,10 @@ async def configure_bot_commands(
 
     configured_admins = ADMINS if admin_ids is None else admin_ids
     for admin_id in dict.fromkeys(configured_admins):
-        commands = [*user_commands, *admin_commands]
-        if configured_admins and admin_id == configured_admins[0]:
+        commands = [*user_commands]
+        if autopost_available:
+            commands.extend(admin_commands)
+        if autopost_available and configured_admins and admin_id == configured_admins[0]:
             commands.extend(owner_commands)
         try:
             await bot.set_my_commands(
@@ -242,40 +328,12 @@ async def run() -> None:
             parser = AlertsParser(timeout_seconds=settings.request_timeout_seconds)
             bot = SignedBot(token=settings.bot_token)
             dispatcher = create_dispatcher(db=database, parser=parser)
-            import os
-            autopost_database_url = os.getenv("AUTOPOST_DATABASE_URL", "").strip()
-            if autopost_database_url:
-                try:
-                    from autopost.database import AutopostDatabase
-                    from autopost.reader import ReadOnlySnapshotReader
-                    from autopost.service import AutopostService
-
-                    autopost_db = AutopostDatabase(autopost_database_url)
-                    await autopost_db.open()
-                    read_url = os.getenv(
-                        "AUTOPOST_READ_DATABASE_URL",
-                        "",
-                    ).strip()
-                    if not read_url:
-                        raise RuntimeError("Read-only Autopost database URL is not configured")
-                    autopost_reader = ReadOnlySnapshotReader(read_url)
-                    await autopost_reader.open()
-                    autopost_service = AutopostService(
-                        bot=bot,
-                        reader=autopost_reader,
-                        database=autopost_db,
-                    )
-                    register_autopost_router(
-                        dispatcher,
-                        service=autopost_service,
-                        database=autopost_db,
-                    )
-                except Exception:
-                    logger.exception("Could not initialize Autopost; continuing without Autopost router")
-            else:
-                logger.warning(
-                    "Autopost admin router not registered: AUTOPOST_DATABASE_URL is not configured"
-                )
+            autopost_db, autopost_reader, autopost_router = await initialize_autopost(
+                dispatcher,
+                bot,
+                database_url=os.getenv("AUTOPOST_DATABASE_URL", "").strip(),
+                read_database_url=os.getenv("AUTOPOST_READ_DATABASE_URL", "").strip(),
+            )
             scheduler = LightStateScheduler(
                 bot=bot,
                 db=database,
@@ -305,7 +363,10 @@ async def run() -> None:
             await start_web_server(database)
 
             await bot.delete_webhook(drop_pending_updates=True)
-            await configure_bot_commands(bot)
+            await configure_bot_commands(
+                bot,
+                autopost_available=autopost_router is not None,
+            )
 
             await dispatcher.start_polling(
                 bot,
