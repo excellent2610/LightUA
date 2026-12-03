@@ -295,7 +295,7 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
 
     @router.message(Command("autopost_enable_live"))
     async def enable_live(message: Message) -> None:
-        if not _authorized(message.from_user.id if message.from_user else None):
+        if not _owner_authorized(message.from_user.id if message.from_user else None):
             return
         nonce = await database.create_live_confirmation(
             admin_user_id=message.from_user.id,
@@ -386,6 +386,9 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             await database.set_scheduler(paused=False)
             await callback.message.answer("Автоматичну публікацію відновлено.")
         elif action == "enable_live":
+            if not _owner_authorized(callback.from_user.id):
+                await callback.answer("Доступ лише власнику.", show_alert=True)
+                return
             nonce = await database.create_live_confirmation(
                 admin_user_id=callback.from_user.id,
                 ttl_seconds=300,
@@ -401,6 +404,9 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
                 reply_markup=confirmation,
             )
         elif action.startswith("confirm_enable_live"):
+            if not _owner_authorized(callback.from_user.id):
+                await callback.answer("Доступ лише власнику.", show_alert=True)
+                return
             parts = (callback.data or "").split(":")
             nonce = parts[2] if len(parts) >= 3 else ""
             consumed = await database.consume_live_confirmation(

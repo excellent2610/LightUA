@@ -6,17 +6,19 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 from aiohttp import web
-from aiogram import Bot
-from aiogram.types import BotCommand
+from aiogram import Bot, Dispatcher, Router
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
 if TYPE_CHECKING:
+    from autopost.database import AutopostDatabase
+    from autopost.service import AutopostService
     from bot.shadow_scheduler import ShadowScheduleScheduler
 
 try:
-    from bot.config import load_settings
+    from bot.config import ADMINS, load_settings
     from bot.dispatcher import create_dispatcher
     from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
@@ -26,7 +28,7 @@ except ModuleNotFoundError:
     project_root = Path(__file__).resolve().parents[1]
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
-    from bot.config import load_settings
+    from bot.config import ADMINS, load_settings
     from bot.dispatcher import create_dispatcher
     from bot.message_signature import SignedBot
     from bot.scheduler import LightStateScheduler
@@ -138,30 +140,77 @@ async def start_web_server(db: Database):
 
 
 # ---------------- BOT COMMANDS ----------------
-async def configure_bot_commands(bot: Bot) -> None:
-    await bot.set_my_commands(
-        [
-            BotCommand(command="start", description="Почати / змінити профіль"),
-            BotCommand(command="graph", description="Графік на сьогодні"),
-            BotCommand(command="notify_on", description="Увімкнути сповіщення"),
-            BotCommand(command="notify_off", description="Вимкнути сповіщення"),
-            BotCommand(command="notify_test", description="Тест сповіщення"),
-            BotCommand(command="quiet", description="Тиха година"),
-            BotCommand(command="status", description="Профіль"),
-            BotCommand(command="help", description="Довідка"),
-            BotCommand(command="autopost", description="Меню Autopost"),
-            BotCommand(command="autopost_status", description="Статус Autopost"),
-            BotCommand(command="autopost_preview", description="Preview Autopost"),
-            BotCommand(command="autopost_test", description="Тестове повідомлення"),
-            BotCommand(command="autopost_test_history", description="Історія тестів Autopost"),
-            BotCommand(command="autopost_uncertain", description="UNCERTAIN Autopost"),
-            BotCommand(command="autopost_channel", description="Змінити канал Autopost"),
-            BotCommand(command="autopost_schedule", description="Розклад Autopost"),
-            BotCommand(command="autopost_history", description="Історія Autopost"),
-            BotCommand(command="autopost_coverage", description="Coverage Autopost"),
-            BotCommand(command="autopost_delivery_test", description="Технічний тест доставки"),
-        ]
-    )
+def register_autopost_router(
+    dispatcher: Dispatcher,
+    *,
+    service: AutopostService,
+    database: AutopostDatabase,
+) -> Router:
+    from autopost.admin import get_router
+
+    router = get_router(service=service, database=database)
+    dispatcher.include_router(router)
+    logging.getLogger(__name__).info("Autopost admin router registered")
+    return router
+
+
+async def configure_bot_commands(
+    bot: Bot,
+    admin_ids: Sequence[int] | None = None,
+) -> None:
+    logger = logging.getLogger(__name__)
+    user_commands = [
+        BotCommand(command="start", description="Почати / змінити профіль"),
+        BotCommand(command="graph", description="Графік на сьогодні"),
+        BotCommand(command="notify_on", description="Увімкнути сповіщення"),
+        BotCommand(command="notify_off", description="Вимкнути сповіщення"),
+        BotCommand(command="notify_test", description="Тест сповіщення"),
+        BotCommand(command="quiet", description="Тиха година"),
+        BotCommand(command="status", description="Профіль"),
+        BotCommand(command="help", description="Довідка"),
+    ]
+    admin_commands = [
+        BotCommand(command="autopost", description="Меню Autopost"),
+        BotCommand(command="autopost_status", description="Статус Autopost"),
+        BotCommand(command="autopost_settings", description="Налаштування Autopost"),
+        BotCommand(command="autopost_coverage", description="Coverage Autopost"),
+        BotCommand(command="autopost_channel", description="Змінити канал Autopost"),
+        BotCommand(command="autopost_preview", description="Preview Autopost"),
+        BotCommand(command="autopost_test", description="Тестове повідомлення"),
+        BotCommand(command="autopost_test_history", description="Історія тестів Autopost"),
+        BotCommand(command="autopost_uncertain", description="UNCERTAIN Autopost"),
+        BotCommand(command="autopost_schedule", description="Розклад Autopost"),
+        BotCommand(command="autopost_history", description="Історія Autopost"),
+        BotCommand(command="autopost_disable_live", description="Вимкнути Live Autopost"),
+        BotCommand(command="autopost_pause", description="Призупинити Autopost"),
+        BotCommand(command="autopost_resume", description="Відновити Autopost"),
+        BotCommand(command="autopost_close_uncertain", description="Закрити UNCERTAIN attempt"),
+    ]
+    owner_commands = [
+        BotCommand(command="autopost_delivery_test", description="Технічний тест доставки"),
+        BotCommand(command="autopost_enable_live", description="Запросити підтвердження Live"),
+    ]
+
+    try:
+        await bot.set_my_commands(user_commands, scope=BotCommandScopeDefault())
+    except Exception:
+        logger.exception("Could not configure default bot command menu")
+
+    configured_admins = ADMINS if admin_ids is None else admin_ids
+    for admin_id in dict.fromkeys(configured_admins):
+        commands = [*user_commands, *admin_commands]
+        if configured_admins and admin_id == configured_admins[0]:
+            commands.extend(owner_commands)
+        try:
+            await bot.set_my_commands(
+                commands,
+                scope=BotCommandScopeChat(chat_id=admin_id),
+            )
+        except Exception:
+            logger.exception(
+                "Could not configure bot command menu for admin_id=%s",
+                admin_id,
+            )
 
 
 # ---------------- MAIN RUN ----------------
@@ -200,7 +249,6 @@ async def run() -> None:
                     from autopost.database import AutopostDatabase
                     from autopost.reader import ReadOnlySnapshotReader
                     from autopost.service import AutopostService
-                    from autopost.admin import get_router as get_autopost_router
 
                     autopost_db = AutopostDatabase(autopost_database_url)
                     await autopost_db.open()
@@ -217,11 +265,17 @@ async def run() -> None:
                         reader=autopost_reader,
                         database=autopost_db,
                     )
-                    dispatcher.include_router(
-                        get_autopost_router(service=autopost_service, database=autopost_db)
+                    register_autopost_router(
+                        dispatcher,
+                        service=autopost_service,
+                        database=autopost_db,
                     )
                 except Exception:
                     logger.exception("Could not initialize Autopost; continuing without Autopost router")
+            else:
+                logger.warning(
+                    "Autopost admin router not registered: AUTOPOST_DATABASE_URL is not configured"
+                )
             scheduler = LightStateScheduler(
                 bot=bot,
                 db=database,
