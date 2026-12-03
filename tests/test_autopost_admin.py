@@ -20,6 +20,7 @@ from aiogram.types import (
 )
 
 from autopost.admin import get_router
+from autopost.config import load_autopost_config
 from bot.config import ADMINS
 from bot.dispatcher import create_dispatcher
 from bot.main import configure_bot_commands, initialize_autopost, register_autopost_router
@@ -27,6 +28,7 @@ from handlers.admin import get_router as get_admin_router
 
 
 AUTOPOST_COMMAND_HANDLERS = {
+    "autopost": "autopost_menu",
     "autopost_status": "status",
     "autopost_settings": "settings",
     "autopost_coverage": "coverage",
@@ -36,9 +38,13 @@ AUTOPOST_COMMAND_HANDLERS = {
     "autopost_test_history": "test_history",
     "autopost_delivery_test": "delivery_test",
     "autopost_uncertain": "uncertain",
+    "autopost_close_uncertain": "close_uncertain",
     "autopost_schedule": "schedule_status",
     "autopost_history": "history",
     "autopost_disable_live": "disable_live",
+    "autopost_pause": "pause",
+    "autopost_resume": "resume",
+    "autopost_enable_live": "enable_live",
 }
 
 
@@ -128,6 +134,7 @@ class AutopostCommandMenuTests(unittest.TestCase):
             expected_commands = set(AUTOPOST_COMMAND_HANDLERS)
             if admin_id != 101:
                 expected_commands.discard("autopost_delivery_test")
+                expected_commands.discard("autopost_enable_live")
             self.assertIsInstance(scope, BotCommandScopeChat)
             self.assertEqual(scope.chat_id, admin_id)
             self.assertTrue(expected_commands.issubset(command_names))
@@ -140,7 +147,9 @@ class AutopostCommandMenuTests(unittest.TestCase):
             command.command for command in bot.set_my_commands.await_args_list[2].args[0]
         }
         self.assertIn("autopost_delivery_test", owner_commands)
+        self.assertIn("autopost_enable_live", owner_commands)
         self.assertNotIn("autopost_delivery_test", other_admin_commands)
+        self.assertNotIn("autopost_enable_live", other_admin_commands)
 
     def test_menu_api_errors_are_logged_and_do_not_escape_startup(self):
         async def scenario():
@@ -173,6 +182,32 @@ class AutopostCommandMenuTests(unittest.TestCase):
 
 
 class AutopostStartupTests(unittest.TestCase):
+    def test_autopost_uses_only_the_primary_database_url(self):
+        environment = {
+            "DATABASE_URL": "postgresql://shared-database",
+            "AUTOPOST_DATABASE_URL": "postgresql://legacy-autopost",
+            "AUTOPOST_READ_DATABASE_URL": "postgresql://legacy-reader",
+        }
+        with (
+            patch.dict("os.environ", environment, clear=True),
+            patch("autopost.config.load_dotenv"),
+        ):
+            config = load_autopost_config()
+        self.assertEqual(config.database_url, "postgresql://shared-database")
+
+    def test_autopost_requires_database_url_without_legacy_fallback(self):
+        environment = {
+            "DATABASE_URL": "",
+            "AUTOPOST_DATABASE_URL": "postgresql://legacy-autopost",
+            "AUTOPOST_READ_DATABASE_URL": "postgresql://legacy-reader",
+        }
+        with (
+            patch.dict("os.environ", environment, clear=True),
+            patch("autopost.config.load_dotenv"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "DATABASE_URL is required"):
+                load_autopost_config()
+
     def test_procfile_starts_only_one_long_polling_bot_process(self):
         procfile = Path(__file__).resolve().parents[1] / "Procfile"
         process_definitions = [
@@ -182,7 +217,7 @@ class AutopostStartupTests(unittest.TestCase):
         ]
         self.assertEqual(process_definitions, ["web: python bot/main.py"])
 
-    def test_router_registers_only_after_both_databases_initialize(self):
+    def test_router_initializes_autopost_and_reader_with_the_same_database_url(self):
         async def scenario():
             bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
             dispatcher = Dispatcher()
@@ -190,54 +225,42 @@ class AutopostStartupTests(unittest.TestCase):
             reader = AsyncMock()
             service = AsyncMock()
             with (
-                patch("autopost.database.AutopostDatabase", return_value=database),
-                patch("autopost.reader.ReadOnlySnapshotReader", return_value=reader),
+                patch(
+                    "autopost.database.AutopostDatabase",
+                    return_value=database,
+                ) as database_class,
+                patch(
+                    "autopost.reader.ReadOnlySnapshotReader",
+                    return_value=reader,
+                ) as reader_class,
                 patch("autopost.service.AutopostService", return_value=service),
             ):
                 result = await initialize_autopost(
                     dispatcher,
                     bot,
-                    database_url="postgresql://autopost",
-                    read_database_url="postgresql://readonly",
+                    database_url="postgresql://shared-database",
                 )
             await bot.session.close()
-            return result, database, reader, dispatcher
+            return result, database, reader, dispatcher, database_class, reader_class
 
-        (database, reader, router), database_mock, reader_mock, dispatcher = asyncio.run(
-            scenario()
-        )
+        (
+            (database, reader, router),
+            database_mock,
+            reader_mock,
+            dispatcher,
+            database_class,
+            reader_class,
+        ) = asyncio.run(scenario())
         self.assertIs(database, database_mock)
         self.assertIs(reader, reader_mock)
         self.assertIsNotNone(router)
         self.assertIn(router, dispatcher.sub_routers)
+        database_class.assert_called_once_with("postgresql://shared-database")
+        reader_class.assert_called_once_with("postgresql://shared-database")
         database_mock.open.assert_awaited_once()
         reader_mock.open.assert_awaited_once()
 
-    def test_missing_readonly_database_url_skips_initialization_explicitly(self):
-        async def scenario():
-            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
-            with (
-                patch("autopost.database.AutopostDatabase") as database_class,
-                patch("autopost.reader.ReadOnlySnapshotReader") as reader_class,
-                patch("bot.main.logging.getLogger") as get_logger,
-            ):
-                result = await initialize_autopost(
-                    Dispatcher(),
-                    bot,
-                    database_url="postgresql://autopost",
-                    read_database_url="",
-                )
-                logger = get_logger.return_value
-            await bot.session.close()
-            return result, database_class, reader_class, logger
-
-        result, database_class, reader_class, logger = asyncio.run(scenario())
-        self.assertEqual(result, (None, None, None))
-        database_class.assert_not_called()
-        reader_class.assert_not_called()
-        self.assertIn("AUTOPOST_READ_DATABASE_URL", logger.error.call_args.args[0])
-
-    def test_missing_autopost_database_url_does_not_fall_back_to_other_database(self):
+    def test_missing_database_url_skips_initialization_explicitly(self):
         async def scenario():
             bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
             with (
@@ -249,7 +272,6 @@ class AutopostStartupTests(unittest.TestCase):
                     Dispatcher(),
                     bot,
                     database_url="",
-                    read_database_url="postgresql://readonly",
                 )
                 logger = get_logger.return_value
             await bot.session.close()
@@ -259,7 +281,7 @@ class AutopostStartupTests(unittest.TestCase):
         self.assertEqual(result, (None, None, None))
         database_class.assert_not_called()
         reader_class.assert_not_called()
-        self.assertIn("AUTOPOST_DATABASE_URL", logger.error.call_args.args[0])
+        self.assertIn("DATABASE_URL", logger.error.call_args.args[0])
 
     def test_database_initialization_failure_is_logged_without_dsn(self):
         async def scenario():
@@ -279,7 +301,6 @@ class AutopostStartupTests(unittest.TestCase):
                     dispatcher,
                     bot,
                     database_url="postgresql://secret",
-                    read_database_url="postgresql://readonly",
                 )
                 logger = get_logger.return_value
             await bot.session.close()
@@ -312,7 +333,6 @@ class AutopostStartupTests(unittest.TestCase):
                     dispatcher,
                     bot,
                     database_url="postgresql://autopost-secret",
-                    read_database_url="postgresql://readonly-secret",
                 )
                 logger = get_logger.return_value
             await bot.session.close()
@@ -348,7 +368,6 @@ class AutopostStartupTests(unittest.TestCase):
                     dispatcher,
                     bot,
                     database_url="postgresql://autopost-secret",
-                    read_database_url="postgresql://readonly-secret",
                 )
                 logger = get_logger.return_value
             await bot.session.close()
@@ -401,7 +420,10 @@ class AutopostCommandRoutingTests(unittest.TestCase):
         self.service.preview.assert_awaited_once()
         self.service.test_publish.assert_awaited_once()
         self.service.delivery_smoke_test.assert_awaited_once()
-        self.database.set_scheduler.assert_awaited_once_with(live_enabled=False)
+        self.database.set_scheduler.assert_any_await(live_enabled=False)
+        self.database.set_scheduler.assert_any_await(paused=True)
+        self.database.set_scheduler.assert_any_await(paused=False)
+        self.database.create_live_confirmation.assert_awaited_once()
 
     def test_non_admin_cannot_run_commands_by_typing_them(self):
         async def scenario():

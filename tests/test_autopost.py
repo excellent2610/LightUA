@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from datetime import date, datetime, timedelta
@@ -11,8 +12,9 @@ from autopost.coverage import validate_coverage
 from autopost.generator import generate_post, utf16_length
 from autopost.models import ScheduleInterval, ScheduleSnapshot
 from autopost.models import CoverageResult
-from autopost.database import AutopostDatabase
+from autopost.database import AutopostDatabase, SCHEMA_SQL
 from autopost.models import PostGenerationResult
+from autopost.reader import ReadOnlySnapshotReader
 from autopost.service import AutopostService
 from autopost.admin import _owner_authorized
 from aiogram.exceptions import TelegramForbiddenError
@@ -164,6 +166,93 @@ class AutopostCoreTests(unittest.TestCase):
         summer_result = validate_coverage((item,), checked_at=summer, manifest_verified=True)
         self.assertFalse(winter_result.checked_at.tzinfo is None)
         self.assertFalse(summer_result.checked_at.tzinfo is None)
+
+
+class _ReaderTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _ReaderConnection:
+    def __init__(self):
+        self.transaction_options = None
+        self.query = None
+
+    def transaction(self, **options):
+        self.transaction_options = options
+        return _ReaderTransaction()
+
+    async def fetch(self, query):
+        self.query = query
+        return [{
+            "region_slug": "cherkaska-oblast",
+            "queue": 4,
+            "subqueue": 2,
+            "schedule_json": '{"intervals":[["00:00","24:00","on"]]}',
+            "updated_at": datetime(2026, 12, 3, 10, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
+            "logical_date": date(2026, 12, 3),
+            "observed_date": date(2026, 12, 3),
+            "source_schedule_date": date(2026, 12, 3),
+            "candidate_json": None,
+            "candidate_count": 0,
+        }]
+
+
+class _ReaderAcquire:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def __aenter__(self):
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _ReaderPool:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def acquire(self):
+        return _ReaderAcquire(self.connection)
+
+
+class AutopostDatabaseIsolationTests(unittest.TestCase):
+    def test_autopost_migration_creates_and_seeds_only_autopost_tables(self):
+        created_tables = re.findall(
+            r"CREATE TABLE IF NOT EXISTS\s+([a-z_]+)",
+            SCHEMA_SQL,
+            flags=re.IGNORECASE,
+        )
+        written_tables = re.findall(
+            r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)",
+            SCHEMA_SQL,
+            flags=re.IGNORECASE,
+        )
+        self.assertTrue(created_tables)
+        self.assertTrue(written_tables)
+        self.assertTrue(all(name.startswith("autopost_") for name in created_tables))
+        self.assertTrue(all(name.startswith("autopost_") for name in written_tables))
+
+    def test_primary_schedule_reader_uses_select_in_read_only_transaction(self):
+        async def scenario():
+            connection = _ReaderConnection()
+            reader = ReadOnlySnapshotReader(
+                "postgresql://shared-database",
+                pool=_ReaderPool(connection),
+            )
+            snapshots = await reader.read_snapshots()
+            return snapshots, connection
+
+        snapshots, connection = asyncio.run(scenario())
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(connection.transaction_options, {"read_only": True})
+        self.assertRegex(connection.query.lstrip(), r"^SELECT\b")
+        self.assertIn("FROM schedule_snapshots", connection.query)
+        self.assertNotRegex(connection.query, r"\b(INSERT|UPDATE|DELETE|ALTER|DROP)\b")
 
 
 class _ConcurrentTransaction:

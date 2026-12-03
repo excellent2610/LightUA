@@ -109,28 +109,37 @@ async def main() -> None:
     from dotenv import load_dotenv
     load_dotenv()
     token = os.getenv("BOT_TOKEN", "").strip()
-    own_url = os.getenv("AUTOPOST_DATABASE_URL", "").strip()
-    read_url = os.getenv("AUTOPOST_READ_DATABASE_URL", "").strip()
-    if not token or not own_url or not read_url:
-        raise RuntimeError("BOT_TOKEN, AUTOPOST_DATABASE_URL and read DB URL are required")
+    if not token:
+        raise RuntimeError("BOT_TOKEN is required")
+    from autopost.config import load_autopost_config
+    config = load_autopost_config()
 
-    database = AutopostDatabase(own_url)
-    reader = ReadOnlySnapshotReader(read_url)
+    database = AutopostDatabase(config.database_url)
+    reader = ReadOnlySnapshotReader(config.database_url)
     bot = Bot(token)
     owner = f"{socket.gethostname()}:{uuid.uuid4().hex}"
-    await database.open()
-    await reader.open()
-    interval = int(os.getenv("AUTOPOST_SCHEDULER_INTERVAL_SECONDS", "300"))
+    database_open = False
     try:
+        await database.open()
+        database_open = True
+        await reader.open()
+        interval = config.scheduler_interval_seconds
         while True:
             if await database.acquire_scheduler_lease(owner, lease_seconds=max(240, interval * 2)):
                 await run_once(bot, database, reader)
             await asyncio.sleep(max(30, interval))
     finally:
-        await database.release_scheduler_lease(owner)
-        await reader.close()
-        await database.close()
-        await bot.session.close()
+        try:
+            if database_open:
+                await database.release_scheduler_lease(owner)
+        finally:
+            try:
+                await reader.close()
+            finally:
+                try:
+                    await database.close()
+                finally:
+                    await bot.session.close()
 
 
 if __name__ == "__main__":

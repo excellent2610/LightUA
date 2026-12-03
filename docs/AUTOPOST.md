@@ -12,19 +12,21 @@ LightUA.
 
 ## Архітектура
 
-- `autopost/reader.py` — окремий пул asyncpg до основної БД, тільки SELECT.
+- `autopost/reader.py` — окремий пул до тієї самої PostgreSQL БД; читає snapshot-и в транзакції `READ ONLY`.
 - `autopost/manifest.py`, `coverage.py` — Manifest і STRICT validation.
 - `generator.py` — спільний генератор Preview/Test/Live.
-- `database.py` — власні таблиці та міграції PostgreSQL.
+- `database.py` — власні таблиці з префіксом `autopost_` і міграції в тій самій PostgreSQL БД.
 - `admin.py` — окремий aiogram router з префіксом callback `autopost:`.
 - `scheduler_main.py` — окремий процес планувальника.
 - `service.py` — перевірка каналу і Test delivery.
 
-Основна БД не викликає `Database.init()` з Reader і не змінюється через Reader.
+Autopost не запускає основні міграції LightUA. Reader виконує лише SELECT до
+`schedule_snapshots`; записи Autopost спрямовані до власних таблиць `autopost_*`.
 
-## Власна БД
+## Власні таблиці в спільній БД
 
-Міграція виконується автоматично при першому відкритті `AutopostDatabase`:
+Міграції виконуються автоматично при старті бота або Scheduler та створюють
+лише Autopost-таблиці:
 
 - `autopost_schema_version`
 - `autopost_settings`
@@ -36,42 +38,48 @@ LightUA.
 - `autopost_deduplication`
 - `autopost_scheduler_leases`
 - `autopost_error_history`
+- `autopost_uncertain_decisions`
 
 `LIVE` вимкнений у міграції за замовчуванням. Налаштування зберігаються в
 PostgreSQL; Telegram secrets і database passwords не зберігаються в таблицях.
+Міграції не видаляють основні дані LightUA.
 
 ## Environment variables
 
-Додайте лише у `.env`, не комітьте реальні значення:
+Змінні для Railway залежать від process type:
 
-```env
-BOT_TOKEN=
-DATABASE_URL=
-AUTOPOST_READ_DATABASE_URL=
-AUTOPOST_DATABASE_URL=
-AUTOPOST_SNAPSHOT_MAX_AGE_HOURS=24
-AUTOPOST_SCHEDULER_INTERVAL_SECONDS=300
-```
+| Змінна | Обов'язкова | Де використовується |
+| --- | --- | --- |
+| `BOT_TOKEN` | Так, для bot і Scheduler | Telegram Bot API |
+| `DATABASE_URL` | Так, для bot і Scheduler | Єдина PostgreSQL БД: основні таблиці LightUA та власні таблиці `autopost_*` |
+| `AUTOPOST_SCHEDULER_INTERVAL_SECONDS` | Ні | Лише окремий Scheduler; default `300`, мінімум `30` секунд |
+| `PORT` | Ні, зазвичай задає платформа | HTTP health/click server; default `10000` |
+| `PUBLIC_BASE_URL` | Ні | HTTPS URL для відстеження рекламних кліків |
+| `POLL_INTERVAL_SECONDS` | Ні | Інтервал основного LightUA scheduler; default `5` |
+| `REQUEST_TIMEOUT_SECONDS` | Ні | HTTP timeout основного parser; default `15` |
+| `LOG_LEVEL` | Ні | Logging; default `INFO` |
+| `DB_PATH` | Ні | Лише шлях lock-файлу single-instance, не PostgreSQL URL |
+| `SHADOW_MODE_ENABLED`, `SHADOW_ALERTS_ENERGY_ENABLED`, `SHADOW_KOLYSVITLO_ENABLED`, `SHADOW_ALERTS_ORG_ENABLED` | Ні | Опційний Shadow monitoring; вимкнено за замовчуванням |
+| `SHADOW_REQUEST_TIMEOUT_SECONDS` | Ні | HTTP timeout Shadow sources; default `15` |
 
-`AUTOPOST_READ_DATABASE_URL` обов'язково має бути окремою production/staging
-read-only адресою. Не покладайтеся на `DATABASE_URL` як fallback reader.
+`BOT_TOKEN` і `DATABASE_URL` обов'язкові для бота. Для Scheduler потрібні ті самі
+дві змінні; `AUTOPOST_SCHEDULER_INTERVAL_SECONDS` необов'язкова (за замовчуванням
+300 секунд, мінімум 30) і використовується лише Scheduler. Live лишається
+вимкненим за замовчуванням. `AUTOPOST_READ_DATABASE_URL` та
+`AUTOPOST_DATABASE_URL` більше не читаються; legacy значення цих змінних не є
+fallback-ами. Максимальний вік snapshot залишається фіксованим у генераторі — 24
+години.
 
-## Read-only PostgreSQL user
+`ADMINS` і `target_channel_id` не задаються ENV: список адміністраторів
+визначений у `bot/config.py`, а цільовий канал зберігається в Autopost PostgreSQL.
 
-Створіть окремого користувача з правом лише читати необхідні snapshot-колонки:
-
-```sql
-CREATE ROLE lightua_autopost_reader LOGIN PASSWORD 'replace-in-deployment';
-GRANT CONNECT ON DATABASE lightua TO lightua_autopost_reader;
-GRANT USAGE ON SCHEMA public TO lightua_autopost_reader;
-GRANT SELECT (
-    region_slug, queue, subqueue, schedule_json, updated_at,
-    logical_date, observed_date, source_schedule_date,
-    candidate_json, candidate_count
-) ON TABLE public.schedule_snapshots TO lightua_autopost_reader;
-```
-
-Не надавайте INSERT/UPDATE/DELETE/DDL.
+Reader виконує запит у PostgreSQL read-only transaction, а його код містить
+лише SELECT. Це захищає саме reader-запит на рівні транзакції. Оскільки бот і
+`AutopostDatabase` використовують один `DATABASE_URL`/роль, права PostgreSQL
+цієї ролі не розділені: обмеження Autopost-записів таблицями `autopost_*`
+дотримується кодом, але не є окремою гарантією GRANT-ів на рівні БД. Для такої
+сильної межі знадобиться окрема роль/облікові дані або інший механізм привілеїв;
+поточна конфігурація цього не заявляє.
 
 ## Запуск
 
@@ -82,11 +90,17 @@ python -m bot.main
 ```
 
 Autopost підключається до адміністративного router лише якщо задано
-`AUTOPOST_DATABASE_URL`. Незалежний scheduler запускається окремо:
+`DATABASE_URL` і успішно відкриті обидва Autopost-пули. Окремий Scheduler не
+запускається звичайним процесом бота; його можна запускати лише як окремий
+процес:
 
 ```bash
 python -m autopost.scheduler_main
 ```
+
+На Railway для Scheduler потрібен окремий process/worker з командою вище та
+тими самими `BOT_TOKEN` і `DATABASE_URL`; не додавайте його як другий polling
+процес бота.
 
 Scheduler не запускає бойову публікацію, доки Live не увімкнений явним
 підтвердженням власника. Навіть тоді Manifest і STRICT coverage можуть блокувати
@@ -101,6 +115,9 @@ Scheduler не запускає бойову публікацію, доки Live
 - `/autopost_preview`
 - `/autopost_test`
 - `/autopost_delivery_test` — owner-only smoke test of Telegram delivery using a fixed technical message; does not read or publish schedules
+- `/autopost_test_history`
+- `/autopost_uncertain`
+- `/autopost_close_uncertain <attempt_id> <decision>`
 - `/autopost_schedule`
 - `/autopost_pause`
 - `/autopost_resume`
@@ -113,8 +130,8 @@ Scheduler не запускає бойову публікацію, доки Live
 Команди Autopost встановлюються в Telegram лише для приватного меню кожного
 адміністратора; стандартне меню користувача зберігає загальні команди й не
 містить Autopost. Owner-only команди показуються лише першому ID у `ADMINS`.
-Якщо `AUTOPOST_DATABASE_URL` або `AUTOPOST_READ_DATABASE_URL` не налаштовані
-чи Autopost router не вдалося ініціалізувати, адміністраторські handlers не
+Якщо `DATABASE_URL` відсутній або Autopost router не вдалося ініціалізувати,
+адміністраторські handlers не
 реєструються; причина записується в логах, а Autopost-команди прибираються з
 адміністраторського меню до успішної ініціалізації.
 
@@ -142,9 +159,9 @@ Telegram не гарантує ідемпотентність sendMessage. Як�
 
 - Перезапуск Scheduler отримує новий lease і може продовжити без Live дублювання.
 - Дедупlication запобігає повтору стабільного `content_key`.
-- Backup окремої БД: `pg_dump --format=custom <AUTOPOST_DATABASE_URL>`.
-- Restore: `pg_restore --clean --if-exists`.
-- Основна БД не є частиною власного backup формату Autopost.
+- Backup Autopost-таблиць зі спільної БД: `pg_dump --format=custom --table='autopost_*' "$DATABASE_URL"`.
+- Не виконуйте широке відновлення з `--clean` на спільній БД. Відновлення має бути
+  обмежене Autopost-таблицями та заздалегідь перевірене.
 
 ## Атомарна deduplication і delivery
 

@@ -168,17 +168,11 @@ async def initialize_autopost(
     bot: Bot,
     *,
     database_url: str,
-    read_database_url: str,
 ) -> tuple[AutopostDatabase | None, ReadOnlySnapshotReader | None, Router | None]:
     logger = logging.getLogger(__name__)
     if not database_url:
         logger.error(
-            "Autopost router not registered: AUTOPOST_DATABASE_URL is not configured"
-        )
-        return None, None, None
-    if not read_database_url:
-        logger.error(
-            "Autopost router not registered: AUTOPOST_READ_DATABASE_URL is not configured"
+            "Autopost router not registered: DATABASE_URL is not configured"
         )
         return None, None, None
 
@@ -191,7 +185,7 @@ async def initialize_autopost(
     stage = "Autopost database initialization"
     try:
         database = AutopostDatabase(database_url)
-        reader = ReadOnlySnapshotReader(read_database_url)
+        reader = ReadOnlySnapshotReader(database_url)
         await database.open()
         stage = "read-only snapshot database initialization"
         await reader.open()
@@ -220,7 +214,6 @@ async def initialize_autopost(
                     _safe_autopost_error_detail(
                         cleanup_exc,
                         database_url,
-                        read_database_url,
                     ),
                 )
         if not isinstance(exc, Exception):
@@ -230,7 +223,7 @@ async def initialize_autopost(
             "(error_type=%s; reason=%s)",
             stage,
             type(exc).__name__,
-            _safe_autopost_error_detail(exc, database_url, read_database_url),
+            _safe_autopost_error_detail(exc, database_url),
         )
         return None, None, None
     return database, reader, router
@@ -331,8 +324,7 @@ async def run() -> None:
             autopost_db, autopost_reader, autopost_router = await initialize_autopost(
                 dispatcher,
                 bot,
-                database_url=os.getenv("AUTOPOST_DATABASE_URL", "").strip(),
-                read_database_url=os.getenv("AUTOPOST_READ_DATABASE_URL", "").strip(),
+                database_url=os.getenv("DATABASE_URL", "").strip(),
             )
             scheduler = LightStateScheduler(
                 bot=bot,
