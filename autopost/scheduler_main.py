@@ -13,6 +13,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 from autopost.database import AutopostDatabase
 from autopost.generator import generate_post
+from autopost.manifest import COVERAGE_MANIFEST_VERIFIED
 from autopost.reader import ReadOnlySnapshotReader
 
 
@@ -26,11 +27,13 @@ async def run_once(bot: Bot, database: AutopostDatabase, reader: ReadOnlySnapsho
     if not channel:
         await database.add_error("CHANNEL_NOT_CONFIGURED", "Live scheduler blocked: no target channel")
         return
-    snapshots = await reader.read_snapshots()
+    region_slugs = await database.get_regions()
+    snapshots = await reader.read_snapshots(region_slugs=region_slugs)
     result = generate_post(
         snapshots,
         checked_at=datetime.now(ZoneInfo("Europe/Kyiv")),
-        manifest_verified=False,
+        manifest_verified=COVERAGE_MANIFEST_VERIFIED,
+        region_slugs=region_slugs,
     )
     if not result.ok:
         await database.add_error(

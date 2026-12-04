@@ -21,7 +21,8 @@ LightUA.
 - `service.py` — перевірка каналу і Test delivery.
 
 Autopost не запускає основні міграції LightUA. Reader виконує лише SELECT до
-`schedule_snapshots`; записи Autopost спрямовані до власних таблиць `autopost_*`.
+`schedule_snapshots` після `SET TRANSACTION READ ONLY`; записи Autopost спрямовані
+до власних таблиць `autopost_*`.
 
 ## Власні таблиці в спільній БД
 
@@ -35,6 +36,7 @@ Autopost не запускає основні міграції LightUA. Reader �
 - `autopost_publication_attempts`
 - `autopost_live_history`
 - `autopost_test_history`
+- `autopost_test_deduplication`
 - `autopost_deduplication`
 - `autopost_scheduler_leases`
 - `autopost_error_history`
@@ -111,6 +113,7 @@ Scheduler не запускає бойову публікацію, доки Live
 - `/autopost`
 - `/autopost_status`
 - `/autopost_settings`
+- `/autopost_regions` — перегляд і налаштування переліку регіонів публікації
 - `/autopost_channel [@username|chat_id]`
 - `/autopost_preview`
 - `/autopost_test`
@@ -142,8 +145,31 @@ Scheduler не запускає бойову публікацію, доки Live
 `getChat`/`getChatMember`, перевіряє channel/supergroup, статус бота й право
 `can_post_messages`. Неуспішна перевірка зберігає попередній канал.
 
-Test надсилається тільки у поточний target channel. Test не змінює Live
-deduplication і не записується в Live history.
+`/autopost_test` надсилає лише якщо збережений channel ID збігається з ID,
+отриманим для `@teesstt123` безпосередньо перед відправленням. Інший збережений
+канал блокується; поведінка Live-каналу не змінюється. Owner-only
+`/autopost_delivery_test` має ту саму перевірку адресата.
+
+`/autopost_test` атомарно резервує `(channel_id, content_key)` в окремій
+`autopost_test_deduplication`; конкурентний чи повторний запит блокується для
+станів `SENDING`, `SENT` і `UNCERTAIN`. Передумовна помилка до send не резервує
+ключ; після початку виклику Telegram будь-яка помилка лишає його `UNCERTAIN`.
+Під час міграції блокувальні записи відновлюються з наявних Test history та
+publication attempts. Live deduplication не використовується і не змінюється.
+
+## Регіони публікації
+
+`/autopost_regions` відкриває inline-вибір регіонів із точного каталогу
+`parsing/regions.py`. Можна вибрати одну або кілька областей (також місто Київ),
+очистити вибір, переглянути зміни й окремо підтвердити збереження. Конфігурація
+зберігається під ключем `selected_regions` у `autopost_settings`; відсутнє
+налаштування означає порожній вибір, а не всі регіони. Невідомі slug відхиляються.
+
+Reader фільтрує `schedule_snapshots` точними slug у своїй `READ ONLY` транзакції.
+Preview, Test та Scheduler використовують той самий збережений список; Coverage
+перевіряється лише для вибраних регіонів і не вважається успішним без
+підтвердженого Manifest. Поки Manifest не підтверджено, Preview/Test/Live
+залишаються заблокованими незалежно від конфігурації регіонів.
 
 ## Preview, Test і Live
 
@@ -168,6 +194,12 @@ Telegram не гарантує ідемпотентність sendMessage. Як�
 Перед Live send система атомарно створює attempt і унікальний reservation
 для `content_key` у таблиці `autopost_deduplication`. Другий process або restart
 не отримує право повторно надсилати той самий ключ.
+
+Для `/autopost_test` діє окрема унікальність `(channel_id, content_key)` у
+`autopost_test_deduplication`. Міграція відновлює попередні `SENDING`, `SENT`
+і `UNCERTAIN` ключі з Test history/attempts; `FAILED` може бути зарезервований
+повторно лише після помилки до фактичного виклику Telegram. Будь-яка помилка
+після початку send лишається блокувальним `UNCERTAIN`.
 
 Стани attempt: `PREPARED`, `SENDING`, `SENT`, `UNCERTAIN`, `FAILED`.
 Telegram не має ідемпотентного send API, тому невизначений після send результат
@@ -200,9 +232,20 @@ Test не може змінити Live deduplication або Live history.
 `/autopost_delivery_test` навмисно відокремлений від графіка та STRICT schedule
 Test: відправляє лише явно позначене технічне повідомлення для перевірки доступу
 до закритого каналу. Він не читає snapshot-и, не формує national post і не
-створює/оновлює Live content key, history або deduplication. Кожен виклик створює
-окремий запис у Test history. Owner для цієї команди — перший Telegram ID у
-`ADMINS`; інші адміністратори не мають доступу до delivery smoke test.
+створює/оновлює Live content key, history або deduplication. Кожен виклик
+резервує `delivery-smoke:v1` у `autopost_test_deduplication`; повтор блокується
+після `SENT` або `UNCERTAIN`. Помилка до виклику Telegram може лишити `FAILED`,
+який дозволяє нову спробу. Вона не використовує Live deduplication і не змінює
+Live history. Owner для цієї команди — перший Telegram ID у `ADMINS`; інші
+адміністратори не мають доступу до delivery smoke test.
+Під час ініціалізації старі `SENDING`, `SENT` і `UNCERTAIN` smoke attempts
+відновлюються за точним SHA-256 фіксованого повідомлення та `content_key IS NULL`;
+непідтверджений результат не переводиться у `FAILED`.
+
+`MARK_SENT_AFTER_CHECK` у `/autopost_close_uncertain` дозволений лише для LIVE
+attempt після ручної перевірки. Для TEST attempt ця дія відхиляється на рівні
+database method; TEST закриття без повторної відправки не записує Live history чи
+Live deduplication.
 
 ## Live confirmation
 

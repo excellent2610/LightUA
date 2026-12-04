@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.config import ADMINS
 from autopost.database import AutopostDatabase
+from autopost.regions import REGIONS, REGIONS_BY_SLUG, normalize_region_slugs
 from autopost.service import AutopostService
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,43 @@ def _authorized(user_id: int | None) -> bool:
 
 def _owner_authorized(user_id: int | None) -> bool:
     return user_id is not None and bool(ADMINS) and user_id == ADMINS[0]
+
+
+def _region_selection_text(region_slugs: tuple[str, ...]) -> str:
+    if not region_slugs:
+        return "Не вибрано жодної області. Preview і публікація будуть заблоковані."
+    names = "\n".join(f"• {REGIONS_BY_SLUG[slug].name}" for slug in region_slugs)
+    return f"Вибрані області:\n{names}"
+
+
+def _region_selection_keyboard(
+    selected_regions: set[str],
+    *,
+    confirmation: bool = False,
+) -> InlineKeyboardMarkup:
+    if confirmation:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Підтвердити збереження", callback_data="autopost:regions_save"),
+                InlineKeyboardButton(text="Скасувати", callback_data="autopost:regions_cancel"),
+            ],
+        ])
+
+    rows = []
+    for index in range(0, len(REGIONS), 2):
+        row = []
+        for region in REGIONS[index:index + 2]:
+            marker = "✅" if region.slug in selected_regions else "▫️"
+            row.append(InlineKeyboardButton(
+                text=f"{marker} {region.name}",
+                callback_data=f"autopost:regions_toggle:{region.slug}",
+            ))
+        rows.append(row)
+    rows.extend([
+        [InlineKeyboardButton(text="Очистити вибір", callback_data="autopost:regions_clear")],
+        [InlineKeyboardButton(text="Перевірити та зберегти", callback_data="autopost:regions_review")],
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 class AutopostCommandErrorMiddleware(BaseMiddleware):
@@ -68,6 +106,7 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
     router = Router(name="autopost")
     router.message.middleware(AutopostCommandErrorMiddleware())
     pending_channel: set[int] = set()
+    region_drafts: dict[tuple[int, int], set[str]] = {}
 
     def menu() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(inline_keyboard=[
@@ -79,6 +118,7 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
                 InlineKeyboardButton(text="Змінити канал", callback_data="autopost:channel"),
                 InlineKeyboardButton(text="Test", callback_data="autopost:test"),
             ],
+            [InlineKeyboardButton(text="Області публікації", callback_data="autopost:regions")],
             [
                 InlineKeyboardButton(text="Пауза", callback_data="autopost:pause"),
                 InlineKeyboardButton(text="Відновити", callback_data="autopost:resume"),
@@ -128,6 +168,18 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             await message.answer(f"Preview заблоковано: {codes}")
         else:
             await message.answer(result.text or "", parse_mode="HTML")
+
+    @router.message(Command("autopost_regions"))
+    async def regions_command(message: Message) -> None:
+        user_id = message.from_user.id if message.from_user else None
+        if not _authorized(user_id):
+            return
+        selected = await database.get_regions()
+        region_drafts[(message.chat.id, user_id)] = set(selected)
+        await message.answer(
+            _region_selection_text(selected) + "\n\nОберіть області, потім перегляньте й підтвердьте зміни.",
+            reply_markup=_region_selection_keyboard(set(selected)),
+        )
 
     @router.message(Command("autopost_test"))
     async def test_post(message: Message) -> None:
@@ -313,7 +365,8 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             return
         if decision == "MARK_SENT_AFTER_CHECK":
             await message.answer(
-                "MARK_SENT_AFTER_CHECK вимагає окремої ручної перевірки Telegram-повідомлення."
+                "MARK_SENT_AFTER_CHECK дозволений лише для LIVE після ручної перевірки "
+                "Telegram-повідомлення. Для TEST ця дія заборонена."
             )
         closed = await database.close_uncertain(
             attempt_id=attempt_id,
@@ -324,7 +377,10 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         await message.answer(
             f"UNCERTAIN #{attempt_id} закрито рішенням {decision}."
             if closed
-            else f"UNCERTAIN #{attempt_id} не знайдено або вже вирішено."
+            else (
+                f"UNCERTAIN #{attempt_id} не знайдено, уже вирішено "
+                "або рішення заборонене для цього режиму."
+            )
         )
 
     @router.message(Command("autopost_coverage"))
@@ -366,7 +422,9 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
     async def settings(message: Message) -> None:
         if not _authorized(message.from_user.id if message.from_user else None):
             return
-        await message.answer("Налаштування доступні через /autopost_channel та /autopost_schedule.")
+        await message.answer(
+            "Налаштування доступні через /autopost_regions, /autopost_channel та /autopost_schedule."
+        )
 
     @router.message(F.forward_from_chat)
     async def forwarded_channel(message: Message) -> None:
@@ -408,7 +466,95 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             await callback.answer("Доступ заборонено.", show_alert=True)
             return
         action = (callback.data or "").split(":", 1)[1]
-        if action == "preview":
+        if (
+            (action == "regions" or action.startswith("regions_"))
+            and not isinstance(callback.message, Message)
+        ):
+            await callback.answer("Відкрийте /autopost_regions у приватному чаті.", show_alert=True)
+            return
+        if action == "regions":
+            selected = await database.get_regions()
+            region_drafts[(callback.message.chat.id, callback.from_user.id)] = set(selected)
+            await callback.message.edit_text(
+                _region_selection_text(selected)
+                + "\n\nОберіть області, потім перегляньте й підтвердьте зміни.",
+                reply_markup=_region_selection_keyboard(set(selected)),
+            )
+        elif action.startswith("regions_toggle:"):
+            key = (callback.message.chat.id, callback.from_user.id)
+            draft = region_drafts.get(key)
+            slug = action.split(":", 1)[1]
+            if draft is None:
+                await callback.answer("Вибір застарів. Відкрийте /autopost_regions повторно.", show_alert=True)
+                return
+            if slug not in REGIONS_BY_SLUG:
+                await callback.answer("Невідомий slug області.", show_alert=True)
+                return
+            if slug in draft:
+                draft.remove(slug)
+            else:
+                draft.add(slug)
+            selected = normalize_region_slugs(draft)
+            await callback.message.edit_text(
+                _region_selection_text(selected)
+                + "\n\nОберіть області, потім перегляньте й підтвердьте зміни.",
+                reply_markup=_region_selection_keyboard(draft),
+            )
+        elif action == "regions_clear":
+            key = (callback.message.chat.id, callback.from_user.id)
+            draft = region_drafts.get(key)
+            if draft is None:
+                await callback.answer("Вибір застарів. Відкрийте /autopost_regions повторно.", show_alert=True)
+                return
+            draft.clear()
+            await callback.message.edit_text(
+                _region_selection_text(())
+                + "\n\nОберіть області, потім перегляньте й підтвердьте зміни.",
+                reply_markup=_region_selection_keyboard(draft),
+            )
+        elif action == "regions_review":
+            key = (callback.message.chat.id, callback.from_user.id)
+            draft = region_drafts.get(key)
+            if draft is None:
+                await callback.answer("Вибір застарів. Відкрийте /autopost_regions повторно.", show_alert=True)
+                return
+            selected = normalize_region_slugs(draft)
+            await callback.message.edit_text(
+                "Підтвердьте збереження вибору:\n" + _region_selection_text(selected),
+                reply_markup=_region_selection_keyboard(draft, confirmation=True),
+            )
+        elif action == "regions_save":
+            key = (callback.message.chat.id, callback.from_user.id)
+            draft = region_drafts.get(key)
+            if draft is None:
+                await callback.answer("Вибір застарів. Відкрийте /autopost_regions повторно.", show_alert=True)
+                return
+            selected = normalize_region_slugs(draft)
+            try:
+                await database.set_regions(selected)
+            except Exception as exc:
+                logger.exception(
+                    "Could not save Autopost region selection (error_type=%s)",
+                    type(exc).__name__,
+                )
+                await callback.message.edit_text(
+                    "Не вдалося зберегти області через помилку Autopost PostgreSQL. "
+                    "Зміни залишилися незбереженими; спробуйте ще раз."
+                )
+                await callback.answer("Налаштування не збережено.", show_alert=True)
+                return
+            region_drafts.pop(key, None)
+            await callback.message.edit_text(
+                "Налаштування областей збережено.\n" + _region_selection_text(selected)
+            )
+        elif action == "regions_cancel":
+            key = (callback.message.chat.id, callback.from_user.id)
+            if region_drafts.pop(key, None) is None:
+                await callback.answer("Вибір застарів. Відкрийте /autopost_regions повторно.", show_alert=True)
+                return
+            selected = await database.get_regions()
+            await callback.message.edit_text("Зміни скасовано.\n" + _region_selection_text(selected))
+        elif action == "preview":
             result = await service.preview()
             await callback.message.answer(
                 result.text if result.ok else "Preview заблоковано: " + ", ".join(i.code for i in result.issues)

@@ -250,6 +250,7 @@ async def configure_bot_commands(
         BotCommand(command="autopost", description="Меню Autopost"),
         BotCommand(command="autopost_status", description="Статус Autopost"),
         BotCommand(command="autopost_settings", description="Налаштування Autopost"),
+        BotCommand(command="autopost_regions", description="Області Autopost"),
         BotCommand(command="autopost_coverage", description="Coverage Autopost"),
         BotCommand(command="autopost_channel", description="Змінити канал Autopost"),
         BotCommand(command="autopost_preview", description="Preview Autopost"),

@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from autopost.coverage import validate_coverage
 from autopost.models import CoverageIssue, PostGenerationResult, ScheduleSnapshot
+from autopost.regions import normalize_region_slugs
 
 KYIV = ZoneInfo("Europe/Kyiv")
 TELEGRAM_UTF16_LIMIT = 4096
@@ -50,22 +52,41 @@ def generate_post(
     checked_at: datetime,
     manifest_verified: bool = False,
     snapshot_max_age: timedelta = timedelta(hours=24),
+    region_slugs: Sequence[str] | None = None,
 ) -> PostGenerationResult:
     if checked_at.tzinfo is None or checked_at.utcoffset() is None:
         raise ValueError("checked_at must be timezone-aware")
+    selected_snapshots = snapshots
+    selected_regions = region_slugs
+    if region_slugs is not None:
+        try:
+            selected_regions = normalize_region_slugs(region_slugs)
+        except ValueError:
+            pass
+        else:
+            selected_region_set = set(selected_regions)
+            selected_snapshots = tuple(
+                item for item in snapshots if item.region_slug in selected_region_set
+            )
     coverage = validate_coverage(
-        snapshots,
+        selected_snapshots,
         checked_at=checked_at,
         manifest_verified=manifest_verified,
         snapshot_max_age=snapshot_max_age,
+        region_slugs=selected_regions,
     )
     if not coverage.ok:
         length = 0
         return PostGenerationResult(False, None, length, coverage.issues, checked_at)
 
     checked = checked_at.astimezone(KYIV)
-    lines = ["⚡ Загальний графік відключень · Україна", f"Перевірено LightUA о {checked.strftime('%H:%M')}."]
-    for snapshot in sorted(snapshots, key=lambda x: (x.region_name, x.queue, x.subqueue)):
+    title = (
+        "⚡ Графік відключень · вибрані регіони"
+        if selected_regions is not None
+        else "⚡ Загальний графік відключень · Україна"
+    )
+    lines = [title, f"Перевірено LightUA о {checked.strftime('%H:%M')}."]
+    for snapshot in sorted(selected_snapshots, key=lambda x: (x.region_name, x.queue, x.subqueue)):
         region = html.escape(snapshot.region_name)
         queue = html.escape(f"{snapshot.queue}.{snapshot.subqueue}")
         lines.append(f"\n<b>{region}</b> · Група {queue}")
@@ -107,7 +128,7 @@ def generate_post(
         )
 
     schedule_date = checked.date()
-    for snapshot in snapshots:
+    for snapshot in selected_snapshots:
         if snapshot.source_schedule_date:
             schedule_date = snapshot.source_schedule_date
             break
@@ -117,5 +138,5 @@ def generate_post(
         length,
         (),
         checked_at,
-        canonical_content_key(schedule_date, snapshots),
+        canonical_content_key(schedule_date, selected_snapshots),
     )

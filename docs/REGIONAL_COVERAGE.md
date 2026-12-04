@@ -292,3 +292,56 @@ Kyiv city passed the page/adapter check, but five oblasts still lack a safe
 configured bot mapping. Failover/failback and freshness checks prevent using
 unavailable or mismatched schedules; they do not fill missing coverage. A
 canary would still expose users in those regions to unavailable schedules.
+
+## First-party coverage evidence ledger (2026-12-04)
+
+This supplemental review distinguishes an observed aggregator route from a
+confirmed DSO assignment or an operator-published queue catalog. The
+[NEURC licensing register](https://www.nerc.gov.ua/reyestri-nkrekp/licenzijnij-reyestr-nkrekp)
+links an XLSX dated 2026-10-31 (page updated 2026-11-04), but the spreadsheet
+contents were not available for verification in this review. The register
+therefore does not establish any operator-to-region mapping below.
+
+`M` means the operator slug and queue range were observed on MapaSvitla during
+the 2026-11-28 audit; it is third-party evidence, not a primary-source
+confirmation. `No official groups confirmed` means that no complete queue
+catalog was exposed by a reviewed operator source. The official
+[Cherkasyoblenergo outage lookup](https://www.cherkasyoblenergo.com/off) was
+rechecked on 2026-12-04: it offers schedule lookup by outage type, date and
+account, but does not publish a static queue catalog.
+
+| Region | DSO assignment / official schedule source | Groups observed / confirmed | Gap and evidence |
+|---|---|---|---|
+| Вінницька | Candidate route ID `voe` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/vinnytska-oblast/voe/1.1) |
+| Волинська | Candidate `volynoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/volynska-oblast/volynoblenergo/1.1) |
+| Дніпропетровська | Candidate routes `cek` and `dtek-dnem` (M); [CEK official site](https://cek.dp.ua/) confirms the enterprise exists, not its complete service territory; DTEK schedule page was inaccessible in this review | M: CEK 12 (`1.1`–`6.2`), DnEM 18 (`1.1`–`18.1`); none confirmed by either operator | Overlapping queue IDs, no bot operator selector, no first-party full queue catalogs; [CEK route](https://mapasvitla.com.ua/dnipropetrovska-oblast/cek/1.1), [DnEM route](https://mapasvitla.com.ua/dnipropetrovska-oblast/dtek-dnem/1.1) |
+| Донецька | DTEK Donetsk named by M; [official outage lookup](https://www.dtek-dem.com.ua/ua/shutdowns) is address-based and was blocked by Incapsula during this review | No static groups confirmed | No schedule date or complete group list; [M region page](https://mapasvitla.com.ua/donetska-oblast) |
+| Житомирська | Candidate `zhytomyroblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/zhytomyrska-oblast/zhytomyroblenergo/1.1) |
+| Закарпатська | Candidate `zakarpattiaoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/zakarpatska-oblast/zakarpattiaoblenergo/1.1) |
+| Запорізька | Candidate `zaporizhzhiaoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/zaporizka-oblast/zaporizhzhiaoblenergo/1.1) |
+| Івано-Франківська | Candidate `prykarpattiaoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/ivano-frankivska-oblast/prykarpattiaoblenergo/1.1) |
+| Київська | Candidate `dtek-krem` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | Distinct from Kyiv city; no reviewed official queue list; [M route](https://mapasvitla.com.ua/kyivska-oblast/dtek-krem/1.1) |
+| м. Київ | Candidate `dtek-kem` (M); no first-party assignment confirmed | M: 60 (`1.1`–`60.1`, `.1` only); none confirmed by operator | Distinct from Kyiv oblast; no reviewed official queue list; [M route](https://mapasvitla.com.ua/kyiv/dtek-kem/1.1) |
+| Кіровоградська | Candidate `kirovohradoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/kirovohradska-oblast/kirovohradoblenergo/1.1) |
+| Луганська | Operator not confirmed; candidate official site was unreachable in the earlier audit | No groups confirmed | No current schedule or operator evidence; [M region page](https://mapasvitla.com.ua/luhanska-oblast) |
+| Львівська | Candidate `lvivoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/lvivska-oblast/lvivoblenergo/1.1) |
+| Миколаївська | Candidate `mykolaivoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/mykolaivska-oblast/mykolaivoblenergo/1.1) |
+| Одеська | Candidate `dtek-oem` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/odeska-oblast/dtek-oem/1.1) |
+| Полтавська | Candidate `poltavaoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/poltavska-oblast/poltavaoblenergo/1.1) |
+| Рівненська | Candidate `rivneoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/rivnenska-oblast/rivneoblenergo/1.1) |
+| Сумська | Candidate `sumyoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/sumska-oblast/sumyoblenergo/1.1) |
+| Тернопільська | Candidate `ternopiloblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/ternopilska-oblast/ternopiloblenergo/1.1) |
+| Харківська | Candidate `kharkivoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/kharkivska-oblast/kharkivoblenergo/1.1) |
+| Херсонська | Candidate Khersonoblenergo not confirmed; its candidate site failed DNS/TLS in the earlier audit | No groups confirmed | No current schedule or primary-source evidence; [M region page](https://mapasvitla.com.ua/khersonska-oblast) |
+| Хмельницька | Candidate `khmelnytskoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/khmelnytska-oblast/khmelnytskoblenergo/1.1) |
+| Черкаська | Cherkasyoblenergo is the first-party source; official lookup linked above | M: 12 cards (`1.1`–`6.2`); `4.2` individually checked in the source audit; no official static groups confirmed | Official lookup is account-based, not a complete queue catalog; [M route](https://mapasvitla.com.ua/cherkaska-oblast/cherkasyoblenergo/1.1) |
+| Чернівецька | Candidate `chernivtsioblenergo` (M); official operator homepage returned HTTP 403 in the earlier audit | M shows plain groups `1`–`12`; no subqueues confirmed | Queue `1.1` had no schedule; do not infer `.1` subqueues; [M page](https://mapasvitla.com.ua/chernivetska-oblast/chernivtsioblenergo/1.1) |
+| Чернігівська | Candidate `chernihivoblenergo` (M); no first-party assignment confirmed | M: 12 (`1.1`–`6.2`); none confirmed by operator | No reviewed official queue list; [M route](https://mapasvitla.com.ua/chernihivska-oblast/chernihivoblenergo/1.1) |
+
+**Result:** the accessible Cherkasy operator lookup does not expose a complete
+public queue catalog; the DTEK Donetsk lookup is address-based and was
+inaccessible in this review. The other operator names and queue ranges in the
+table are route/aggregator observations, not verified DSO assignments. No
+region currently has a complete first-party group inventory adequate to
+populate or verify the production Manifest. Keep
+`COVERAGE_MANIFEST_VERIFIED = False`.

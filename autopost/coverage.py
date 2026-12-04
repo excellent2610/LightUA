@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from autopost.manifest import COVERAGE_MANIFEST_VERIFIED, manifest_groups
 from autopost.models import CoverageIssue, CoverageResult, ScheduleSnapshot
+from autopost.regions import normalize_region_slugs
 
 
 def _parse_strict_intervals(payload: object) -> tuple[list[tuple[int, int, str]], str | None]:
@@ -82,6 +84,7 @@ def validate_coverage(
     checked_at: datetime,
     manifest_verified: bool = COVERAGE_MANIFEST_VERIFIED,
     snapshot_max_age: timedelta = timedelta(hours=24),
+    region_slugs: Sequence[str] | None = None,
 ) -> CoverageResult:
     issues: list[CoverageIssue] = []
     if checked_at.tzinfo is None or checked_at.utcoffset() is None:
@@ -93,6 +96,30 @@ def validate_coverage(
         return CoverageResult(False, False, checked_at, snapshots, tuple(issues))
     if not isinstance(checked_at.tzinfo, ZoneInfo) or checked_at.tzinfo.key != "Europe/Kyiv":
         checked_at = checked_at.astimezone(ZoneInfo("Europe/Kyiv"))
+    selected_regions: tuple[str, ...] | None = None
+    if region_slugs is not None:
+        try:
+            selected_regions = normalize_region_slugs(region_slugs)
+        except ValueError as exc:
+            return CoverageResult(
+                False,
+                False,
+                checked_at,
+                snapshots,
+                (CoverageIssue("REGION_SELECTION_INVALID", "*", str(exc)),),
+            )
+        if not selected_regions:
+            return CoverageResult(
+                False,
+                False,
+                checked_at,
+                snapshots,
+                (CoverageIssue(
+                    "REGION_SELECTION_EMPTY",
+                    "*",
+                    "Оберіть щонайменше одну область для публікації.",
+                ),),
+            )
     if not manifest_verified:
         issues.append(CoverageIssue(
             code="COVERAGE_MANIFEST_NOT_VERIFIED",
@@ -102,6 +129,9 @@ def validate_coverage(
         return CoverageResult(False, False, checked_at, snapshots, tuple(issues))
 
     groups = manifest_groups()
+    if selected_regions is not None:
+        selected_region_set = set(selected_regions)
+        groups = tuple(group for group in groups if group.region_slug in selected_region_set)
     by_group = {
         f"{item.region_slug}:{item.queue}.{item.subqueue}": item
         for item in snapshots
@@ -109,6 +139,12 @@ def validate_coverage(
     duplicate_ids: set[str] = set()
     for snapshot in snapshots:
         group_id = f"{snapshot.region_slug}:{snapshot.queue}.{snapshot.subqueue}"
+        if selected_regions is not None and snapshot.region_slug not in selected_regions:
+            issues.append(CoverageIssue(
+                "SNAPSHOT_REGION_NOT_SELECTED",
+                group_id,
+                "Snapshot належить до області, якої немає у виборі.",
+            ))
         if group_id in duplicate_ids:
             issues.append(CoverageIssue("DUPLICATE_GROUP", group_id, "Дубльовану групу заблоковано."))
         duplicate_ids.add(group_id)
@@ -150,6 +186,16 @@ def validate_coverage(
                     interval_error,
                     group_id,
                     "Графік не проходить STRICT перевірку повних інтервалів.",
+                ))
+
+    if selected_regions is not None:
+        manifest_regions = {group.region_slug for group in groups}
+        for region_slug in selected_regions:
+            if region_slug not in manifest_regions:
+                issues.append(CoverageIssue(
+                    "COVERAGE_MANIFEST_MISSING_REGION",
+                    region_slug,
+                    "Manifest не містить підтверджених груп для вибраної області.",
                 ))
 
     for group in groups:

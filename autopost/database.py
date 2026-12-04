@@ -8,7 +8,12 @@ from typing import Any
 
 import asyncpg
 
+from autopost.regions import normalize_region_slugs
+
 logger = logging.getLogger(__name__)
+
+DELIVERY_SMOKE_CONTENT_KEY = "delivery-smoke:v1"
+DELIVERY_SMOKE_LEGACY_CONTENT_HASH = "98a38a32694de95c0f3648207e9a104cdaf8aebc1717c0148b4acb063057fd42"
 
 
 SCHEMA_SQL = """
@@ -88,6 +93,113 @@ ALTER TABLE autopost_test_history
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PREPARED';
 ALTER TABLE autopost_test_history
     ADD COLUMN IF NOT EXISTS detail TEXT;
+
+CREATE TABLE IF NOT EXISTS autopost_test_deduplication (
+    channel_id BIGINT NOT NULL,
+    content_key TEXT NOT NULL,
+    attempt_id BIGINT REFERENCES autopost_publication_attempts(id) ON DELETE SET NULL,
+    status TEXT NOT NULL
+        CHECK (status IN ('SENDING','SENT','UNCERTAIN','FAILED')),
+    reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (channel_id, content_key)
+);
+CREATE INDEX IF NOT EXISTS autopost_test_dedup_status_idx
+    ON autopost_test_deduplication(status, reserved_at DESC);
+INSERT INTO autopost_test_deduplication
+    (channel_id,content_key,attempt_id,status)
+SELECT DISTINCT ON (channel_id,content_key)
+    channel_id,content_key,id,status
+FROM autopost_publication_attempts
+WHERE mode='TEST'
+  AND status IN ('SENDING','SENT','UNCERTAIN')
+  AND channel_id IS NOT NULL
+  AND content_key IS NOT NULL
+ORDER BY channel_id,content_key,
+         CASE status WHEN 'UNCERTAIN' THEN 3 WHEN 'SENT' THEN 2 ELSE 1 END DESC,
+         updated_at DESC
+ON CONFLICT (channel_id,content_key) DO UPDATE SET
+    attempt_id=EXCLUDED.attempt_id,
+    status=EXCLUDED.status,
+    reserved_at=LEAST(autopost_test_deduplication.reserved_at,EXCLUDED.reserved_at),
+    updated_at=NOW();
+INSERT INTO autopost_test_deduplication
+    (channel_id,content_key,attempt_id,status)
+SELECT DISTINCT ON (channel_id,content_key)
+    channel_id,content_key,attempt_id,
+    CASE
+        WHEN UPPER(status) IN ('SENDING','SENT','UNCERTAIN') THEN UPPER(status)
+        ELSE UPPER(result)
+    END
+FROM autopost_test_history
+WHERE channel_id IS NOT NULL
+  AND content_key IS NOT NULL
+  AND (
+      UPPER(status) IN ('SENDING','SENT','UNCERTAIN')
+      OR UPPER(result) IN ('SENDING','SENT','UNCERTAIN')
+  )
+ORDER BY channel_id,content_key,
+         CASE
+             WHEN UPPER(status)='UNCERTAIN' OR UPPER(result)='UNCERTAIN' THEN 3
+             WHEN UPPER(status)='SENT' OR UPPER(result)='SENT' THEN 2
+             ELSE 1
+         END DESC,
+         tested_at DESC
+ON CONFLICT (channel_id,content_key) DO UPDATE SET
+    attempt_id=COALESCE(EXCLUDED.attempt_id,autopost_test_deduplication.attempt_id),
+    status=EXCLUDED.status,
+    reserved_at=LEAST(autopost_test_deduplication.reserved_at,EXCLUDED.reserved_at),
+    updated_at=NOW();
+-- Exact SHA-256 signature of the previous fixed delivery-smoke message.
+INSERT INTO autopost_test_deduplication
+    (channel_id,content_key,attempt_id,status,reserved_at,updated_at)
+SELECT DISTINCT ON (a.channel_id)
+    a.channel_id,'delivery-smoke:v1',a.id,
+    CASE
+        WHEN a.status='UNCERTAIN' OR UPPER(h.status)='UNCERTAIN'
+             OR UPPER(h.result)='UNCERTAIN' THEN 'UNCERTAIN'
+        WHEN a.status='SENDING' OR UPPER(h.status)='SENDING'
+             OR UPPER(h.result)='SENDING' THEN 'SENDING'
+        WHEN a.status='SENT' OR UPPER(h.status)='SENT'
+             OR UPPER(h.result)='SENT' THEN 'SENT'
+    END,
+    LEAST(a.created_at,COALESCE(h.tested_at,a.created_at)),
+    GREATEST(a.updated_at,COALESCE(h.tested_at,a.updated_at))
+FROM autopost_publication_attempts a
+LEFT JOIN autopost_test_history h ON h.attempt_id=a.id
+WHERE a.mode='TEST'
+  AND a.channel_id IS NOT NULL
+  AND a.content_key IS NULL
+  AND a.schedule_date IS NULL
+  AND a.content_hash='98a38a32694de95c0f3648207e9a104cdaf8aebc1717c0148b4acb063057fd42'
+  AND (
+      a.status IN ('SENDING','SENT','UNCERTAIN')
+      OR UPPER(h.status) IN ('SENDING','SENT','UNCERTAIN')
+      OR UPPER(h.result) IN ('SENDING','SENT','UNCERTAIN')
+  )
+ORDER BY a.channel_id,
+         CASE
+             WHEN a.status='UNCERTAIN' OR UPPER(h.status)='UNCERTAIN'
+                  OR UPPER(h.result)='UNCERTAIN' THEN 3
+             WHEN a.status='SENDING' OR UPPER(h.status)='SENDING'
+                  OR UPPER(h.result)='SENDING' THEN 2
+             ELSE 1
+         END DESC,
+         GREATEST(a.updated_at,COALESCE(h.tested_at,a.updated_at)) DESC
+ON CONFLICT (channel_id,content_key) DO UPDATE SET
+    attempt_id=CASE
+        WHEN autopost_test_deduplication.status='FAILED' THEN EXCLUDED.attempt_id
+        ELSE autopost_test_deduplication.attempt_id
+    END,
+    status=CASE
+        WHEN autopost_test_deduplication.status='FAILED' THEN EXCLUDED.status
+        ELSE autopost_test_deduplication.status
+    END,
+    reserved_at=LEAST(autopost_test_deduplication.reserved_at,EXCLUDED.reserved_at),
+    updated_at=CASE
+        WHEN autopost_test_deduplication.status='FAILED' THEN EXCLUDED.updated_at
+        ELSE autopost_test_deduplication.updated_at
+    END;
 
 CREATE TABLE IF NOT EXISTS autopost_deduplication (
     content_key TEXT PRIMARY KEY,
@@ -178,6 +290,16 @@ class AutopostDatabase:
                 key,
                 encoded,
             )
+
+    async def get_regions(self) -> tuple[str, ...]:
+        value = await self.get_setting("selected_regions", [])
+        if not isinstance(value, list):
+            raise ValueError("Stored Autopost region selection must be a list")
+        return normalize_region_slugs(value)
+
+    async def set_regions(self, region_slugs: list[str] | tuple[str, ...]) -> None:
+        selected = normalize_region_slugs(region_slugs)
+        await self.set_setting("selected_regions", list(selected))
 
     async def get_channel(self) -> dict[str, Any] | None:
         assert self._pool is not None
@@ -293,6 +415,68 @@ class AutopostDatabase:
                 )
         return int(attempt_id)
 
+    async def reserve_test_attempt(
+        self,
+        *,
+        channel_id: int,
+        content_key: str,
+        content_hash: str,
+        schedule_date: datetime | None,
+    ) -> int | None:
+        """Atomically reserve one Test key; blocking states cannot be replaced."""
+        if not content_key:
+            raise ValueError("Test content_key must not be empty")
+        assert self._pool is not None
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                attempt_id = await connection.fetchval(
+                    """
+                    INSERT INTO autopost_publication_attempts
+                        (mode,status,channel_id,content_key,schedule_date,content_hash)
+                    VALUES ('TEST','SENDING',$1,$2,$3,$4)
+                    RETURNING id
+                    """,
+                    channel_id,
+                    content_key,
+                    schedule_date.date() if isinstance(schedule_date, datetime) else schedule_date,
+                    content_hash,
+                )
+                reserved = await connection.fetchval(
+                    """
+                    INSERT INTO autopost_test_deduplication
+                        (channel_id,content_key,attempt_id,status,reserved_at,updated_at)
+                    VALUES ($1,$2,$3,'SENDING',NOW(),NOW())
+                    ON CONFLICT (channel_id,content_key) DO UPDATE SET
+                        attempt_id=EXCLUDED.attempt_id,
+                        status='SENDING',
+                        reserved_at=NOW(),
+                        updated_at=NOW()
+                    WHERE autopost_test_deduplication.status='FAILED'
+                    RETURNING attempt_id
+                    """,
+                    channel_id,
+                    content_key,
+                    int(attempt_id),
+                )
+                if reserved is None:
+                    await connection.execute(
+                        "DELETE FROM autopost_publication_attempts WHERE id=$1",
+                        int(attempt_id),
+                    )
+                    return None
+                await connection.execute(
+                    """
+                    INSERT INTO autopost_test_history
+                        (attempt_id,channel_id,message_id,content_key,result,status,error_code,detail)
+                    VALUES ($1,$2,NULL,$3,'PREPARED','SENDING',NULL,NULL)
+                    ON CONFLICT (attempt_id) DO NOTHING
+                    """,
+                    int(attempt_id),
+                    channel_id,
+                    content_key,
+                )
+        return int(attempt_id)
+
     async def reserve_live_attempt(
         self,
         *,
@@ -357,6 +541,28 @@ class AutopostDatabase:
                     )
         return result.endswith(" 1")
 
+    async def mark_test_attempt_sending(self, attempt_id: int) -> bool:
+        assert self._pool is not None
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                result = await connection.execute(
+                    "UPDATE autopost_publication_attempts "
+                    "SET status='SENDING',updated_at=NOW() "
+                    "WHERE id=$1 AND mode='TEST' AND status='PREPARED'",
+                    attempt_id,
+                )
+                if not result.endswith(" 1"):
+                    return False
+                await connection.execute(
+                    """
+                    UPDATE autopost_test_deduplication
+                    SET status='SENDING',updated_at=NOW()
+                    WHERE attempt_id=$1
+                    """,
+                    attempt_id,
+                )
+        return True
+
     async def mark_attempt_sent(
         self,
         *,
@@ -371,13 +577,27 @@ class AutopostDatabase:
         assert self._pool is not None
         async with self._pool.acquire() as connection:
             async with connection.transaction():
+                attempt = await connection.fetchrow(
+                    "SELECT mode FROM autopost_publication_attempts "
+                    "WHERE id=$1 FOR UPDATE",
+                    attempt_id,
+                )
+                if attempt is None:
+                    return
+                attempt_mode = attempt["mode"]
+                if attempt_mode not in {"TEST", "LIVE"}:
+                    raise ValueError(f"Unsupported publication attempt mode: {attempt_mode}")
+                if mode != attempt_mode:
+                    raise ValueError(
+                        f"Publication attempt mode mismatch: expected {attempt_mode}, got {mode}"
+                    )
                 await connection.execute(
                     "UPDATE autopost_publication_attempts SET status='SENT',message_id=$2,"
                     "updated_at=NOW() WHERE id=$1",
                     attempt_id,
                     message_id,
                 )
-                if mode == "TEST":
+                if attempt_mode == "TEST":
                     await connection.execute(
                         """
                         INSERT INTO autopost_test_history
@@ -395,6 +615,14 @@ class AutopostDatabase:
                         channel_id,
                         message_id,
                         content_key,
+                    )
+                    await connection.execute(
+                        """
+                        UPDATE autopost_test_deduplication
+                        SET status='SENT',updated_at=NOW()
+                        WHERE attempt_id=$1
+                        """,
+                        attempt_id,
                     )
                 else:
                     await connection.execute(
@@ -468,6 +696,15 @@ class AutopostDatabase:
                         status,
                         error_code,
                         detail,
+                    )
+                    await connection.execute(
+                        """
+                        UPDATE autopost_test_deduplication
+                        SET status=$2,updated_at=NOW()
+                        WHERE attempt_id=$1
+                        """,
+                        attempt_id,
+                        status,
                     )
                 else:
                     await connection.execute(
@@ -570,12 +807,15 @@ class AutopostDatabase:
         assert self._pool is not None
         async with self._pool.acquire() as connection:
             async with connection.transaction():
-                exists = await connection.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM autopost_publication_attempts "
-                    "WHERE id=$1 AND status='UNCERTAIN')",
+                attempt = await connection.fetchrow(
+                    "SELECT mode FROM autopost_publication_attempts "
+                    "WHERE id=$1 AND status='UNCERTAIN' FOR UPDATE",
                     attempt_id,
                 )
-                if not exists:
+                if attempt is None:
+                    return False
+                mode = attempt["mode"]
+                if decision == "MARK_SENT_AFTER_CHECK" and mode != "LIVE":
                     return False
                 await connection.execute(
                     """
@@ -597,12 +837,20 @@ class AutopostDatabase:
                     "FAILED" if decision == "CLOSE_WITHOUT_RESEND" else "SENT",
                     note,
                 )
-                await connection.execute(
-                    "UPDATE autopost_deduplication SET status=$2 "
-                    "WHERE attempt_id=$1",
-                    attempt_id,
-                    "FAILED" if decision == "CLOSE_WITHOUT_RESEND" else "SENT",
-                )
+                if mode == "TEST":
+                    await connection.execute(
+                        "UPDATE autopost_test_deduplication SET status=$2,updated_at=NOW() "
+                        "WHERE attempt_id=$1",
+                        attempt_id,
+                        "UNCERTAIN",
+                    )
+                else:
+                    await connection.execute(
+                        "UPDATE autopost_deduplication SET status=$2 "
+                        "WHERE attempt_id=$1",
+                        attempt_id,
+                        "FAILED" if decision == "CLOSE_WITHOUT_RESEND" else "SENT",
+                    )
                 if decision == "MARK_SENT_AFTER_CHECK":
                     await connection.execute(
                         "UPDATE autopost_deduplication "

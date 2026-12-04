@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime
 
 import asyncpg
 
 from autopost.models import ScheduleInterval, ScheduleSnapshot
-from parsing.regions import STATIC_REGIONS, CITY_REGIONS
+from autopost.regions import REGIONS, normalize_region_slugs
 
 
 class ReadOnlySnapshotReader:
@@ -23,21 +24,31 @@ class ReadOnlySnapshotReader:
             await self._pool.close()
             self._pool = None
 
-    async def read_snapshots(self) -> tuple[ScheduleSnapshot, ...]:
+    async def read_snapshots(
+        self,
+        *,
+        region_slugs: Sequence[str],
+    ) -> tuple[ScheduleSnapshot, ...]:
+        if region_slugs is None:
+            raise ValueError("Region selection must be provided")
+        selected_regions = normalize_region_slugs(region_slugs)
+        if not selected_regions:
+            return ()
         if self._pool is None:
             await self.open()
         assert self._pool is not None
         async with self._pool.acquire() as connection:
-            async with connection.transaction(read_only=True):
-                rows = await connection.fetch(
-                    """
+            async with connection.transaction():
+                await connection.execute("SET TRANSACTION READ ONLY")
+                query = """
                     SELECT region_slug, queue, subqueue, schedule_json, updated_at,
                            logical_date, observed_date, source_schedule_date,
                            candidate_json, candidate_count
                     FROM schedule_snapshots
-                    """
-                )
-        names = {item.slug: item.name for item in (*STATIC_REGIONS, *CITY_REGIONS)}
+                    WHERE region_slug = ANY($1::text[])
+                """
+                rows = await connection.fetch(query, list(selected_regions))
+        names = {item.slug: item.name for item in REGIONS}
         snapshots: list[ScheduleSnapshot] = []
         for row in rows:
             intervals: list[ScheduleInterval] = []

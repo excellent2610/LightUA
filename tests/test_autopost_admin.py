@@ -12,6 +12,7 @@ from aiogram.filters import Command
 from aiogram.types import (
     BotCommandScopeChat,
     BotCommandScopeDefault,
+    CallbackQuery,
     Chat,
     Message,
     MessageEntity,
@@ -31,6 +32,7 @@ AUTOPOST_COMMAND_HANDLERS = {
     "autopost": "autopost_menu",
     "autopost_status": "status",
     "autopost_settings": "settings",
+    "autopost_regions": "regions_command",
     "autopost_coverage": "coverage",
     "autopost_channel": "channel_command",
     "autopost_preview": "preview",
@@ -60,6 +62,7 @@ def _admin_services():
     database.history.return_value = []
     database.test_history.return_value = []
     database.uncertain_attempts.return_value = []
+    database.get_regions.return_value = ()
     service = AsyncMock()
     service.preview.return_value = SimpleNamespace(
         ok=False,
@@ -98,6 +101,24 @@ def _make_update(bot: Bot, update_id: int, user_id: int, text: str) -> Update:
         ],
     ).as_(bot)
     return Update(update_id=update_id, message=message).as_(bot)
+
+
+def _make_callback_update(bot: Bot, update_id: int, user_id: int, data: str) -> Update:
+    message = Message(
+        message_id=update_id,
+        date=datetime.now(timezone.utc),
+        chat=Chat(id=user_id, type="private"),
+        from_user=User(id=user_id, is_bot=False, first_name="Test"),
+        text="Autopost regions",
+    ).as_(bot)
+    callback = CallbackQuery(
+        id=str(update_id),
+        from_user=User(id=user_id, is_bot=False, first_name="Test"),
+        chat_instance="test-chat",
+        message=message,
+        data=data,
+    ).as_(bot)
+    return Update(update_id=update_id, callback_query=callback).as_(bot)
 
 
 class AutopostCommandMenuTests(unittest.TestCase):
@@ -425,6 +446,25 @@ class AutopostCommandRoutingTests(unittest.TestCase):
         self.database.set_scheduler.assert_any_await(paused=False)
         self.database.create_live_confirmation.assert_awaited_once()
 
+    def test_inline_test_button_uses_the_same_service_test_path(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = create_dispatcher(db=self.database, parser=AsyncMock())
+            register_autopost_router(
+                dispatcher,
+                service=self.service,
+                database=self.database,
+            )
+            await dispatcher.feed_update(
+                bot,
+                _make_callback_update(bot, 1, 8608243726, "autopost:test"),
+            )
+            await bot.session.close()
+
+        with patch.object(Bot, "__call__", new_callable=AsyncMock):
+            asyncio.run(scenario())
+        self.service.test_publish.assert_awaited_once()
+
     def test_non_admin_cannot_run_commands_by_typing_them(self):
         async def scenario():
             bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
@@ -453,6 +493,66 @@ class AutopostCommandRoutingTests(unittest.TestCase):
         self.service.delivery_smoke_test.assert_not_awaited()
         self.database.set_scheduler.assert_not_awaited()
         self.database.set_channel.assert_not_awaited()
+        self.database.set_regions.assert_not_awaited()
+
+    def test_non_admin_cannot_change_region_selection_with_inline_button(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = create_dispatcher(db=self.database, parser=AsyncMock())
+            register_autopost_router(
+                dispatcher,
+                service=self.service,
+                database=self.database,
+            )
+            await dispatcher.feed_update(
+                bot,
+                _make_callback_update(
+                    bot,
+                    1,
+                    999,
+                    "autopost:regions_toggle:cherkaska-oblast",
+                ),
+            )
+            await bot.session.close()
+
+        with (
+            patch("autopost.admin.ADMINS", [8608243726]),
+            patch.object(Bot, "__call__", new_callable=AsyncMock),
+        ):
+            asyncio.run(scenario())
+        self.database.get_regions.assert_not_awaited()
+        self.database.set_regions.assert_not_awaited()
+
+    def test_region_selection_requires_confirmation_before_persisting(self):
+        async def scenario():
+            bot = Bot(token="123456:ABCdefghijklmnopqrstuvwxyz0123456789")
+            dispatcher = create_dispatcher(db=self.database, parser=AsyncMock())
+            register_autopost_router(
+                dispatcher,
+                service=self.service,
+                database=self.database,
+            )
+            await dispatcher.feed_update(
+                bot,
+                _make_update(bot, 1, 8608243726, "/autopost_regions"),
+            )
+            for update_id, data in enumerate(
+                (
+                    "autopost:regions_toggle:cherkaska-oblast",
+                    "autopost:regions_review",
+                    "autopost:regions_save",
+                ),
+                start=2,
+            ):
+                await dispatcher.feed_update(
+                    bot,
+                    _make_callback_update(bot, update_id, 8608243726, data),
+                )
+            await bot.session.close()
+
+        with patch.object(Bot, "__call__", new_callable=AsyncMock):
+            asyncio.run(scenario())
+        self.database.set_regions.assert_awaited_once_with(("cherkaska-oblast",))
 
     def test_handler_database_errors_are_logged_and_return_a_visible_error(self):
         async def scenario():
