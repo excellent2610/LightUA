@@ -155,27 +155,13 @@ def register_autopost_router(
     return router
 
 
-def _safe_autopost_error_detail(error: BaseException, *secrets: str) -> str:
-    detail = str(error).replace("\n", " ").replace("\r", " ")
-    for secret in secrets:
-        if secret:
-            detail = detail.replace(secret, "<redacted>")
-    return detail or type(error).__name__
-
-
 async def initialize_autopost(
     dispatcher: Dispatcher,
     bot: Bot,
     *,
-    database_url: str,
+    primary_database: Database,
 ) -> tuple[AutopostDatabase | None, ReadOnlySnapshotReader | None, Router | None]:
     logger = logging.getLogger(__name__)
-    if not database_url:
-        logger.error(
-            "Autopost router not registered: DATABASE_URL is not configured"
-        )
-        return None, None, None
-
     from autopost.database import AutopostDatabase
     from autopost.reader import ReadOnlySnapshotReader
     from autopost.service import AutopostService
@@ -184,8 +170,15 @@ async def initialize_autopost(
     reader: ReadOnlySnapshotReader | None = None
     stage = "Autopost database initialization"
     try:
-        database = AutopostDatabase(database_url)
-        reader = ReadOnlySnapshotReader(database_url)
+        shared_pool = primary_database.pool
+    except RuntimeError:
+        logger.error(
+            "Autopost initialization failed: primary PostgreSQL pool is unavailable"
+        )
+        return None, None, None
+    try:
+        database = AutopostDatabase(pool=shared_pool)
+        reader = ReadOnlySnapshotReader(pool=shared_pool)
         await database.open()
         stage = "read-only snapshot database initialization"
         await reader.open()
@@ -208,22 +201,17 @@ async def initialize_autopost(
             except Exception as cleanup_exc:
                 logger.error(
                     "Could not close %s after failed initialization "
-                    "(error_type=%s; reason=%s)",
+                    "(error_type=%s)",
                     resource_name,
                     type(cleanup_exc).__name__,
-                    _safe_autopost_error_detail(
-                        cleanup_exc,
-                        database_url,
-                    ),
                 )
         if not isinstance(exc, Exception):
             raise
         logger.error(
             "Autopost initialization failed during %s; router not registered "
-            "(error_type=%s; reason=%s)",
+            "(error_type=%s)",
             stage,
             type(exc).__name__,
-            _safe_autopost_error_detail(exc, database_url),
         )
         return None, None, None
     return database, reader, router
@@ -254,7 +242,7 @@ async def configure_bot_commands(
         BotCommand(command="autopost_coverage", description="Coverage Autopost"),
         BotCommand(command="autopost_channel", description="Змінити канал Autopost"),
         BotCommand(command="autopost_preview", description="Preview Autopost"),
-        BotCommand(command="autopost_test", description="Тестове повідомлення"),
+        BotCommand(command="autopost_test", description="Перевірка графіка без надсилання"),
         BotCommand(command="autopost_test_history", description="Історія тестів Autopost"),
         BotCommand(command="autopost_uncertain", description="UNCERTAIN Autopost"),
         BotCommand(command="autopost_schedule", description="Розклад Autopost"),
@@ -262,6 +250,8 @@ async def configure_bot_commands(
         BotCommand(command="autopost_disable_live", description="Вимкнути Live Autopost"),
         BotCommand(command="autopost_pause", description="Призупинити Autopost"),
         BotCommand(command="autopost_resume", description="Відновити Autopost"),
+        BotCommand(command="autopost_enable", description="Увімкнути Autopost"),
+        BotCommand(command="autopost_disable", description="Вимкнути Autopost"),
         BotCommand(command="autopost_close_uncertain", description="Закрити UNCERTAIN attempt"),
     ]
     owner_commands = [
@@ -325,7 +315,7 @@ async def run() -> None:
             autopost_db, autopost_reader, autopost_router = await initialize_autopost(
                 dispatcher,
                 bot,
-                database_url=os.getenv("DATABASE_URL", "").strip(),
+                primary_database=database,
             )
             scheduler = LightStateScheduler(
                 bot=bot,

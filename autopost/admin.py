@@ -10,6 +10,16 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.config import ADMINS
 from autopost.database import AutopostDatabase
+from autopost.manifest import (
+    MANIFEST_VERSION,
+    REGION_NAME,
+    SOURCE_PAGE_URL,
+    VALID_FROM,
+    VALID_UNTIL,
+    manifest_groups,
+)
+from autopost.models import CoverageResult
+from autopost.reader import ReaderDiagnostics
 from autopost.regions import REGIONS, REGIONS_BY_SLUG, normalize_region_slugs
 from autopost.service import AutopostService
 
@@ -22,6 +32,91 @@ def _authorized(user_id: int | None) -> bool:
 
 def _owner_authorized(user_id: int | None) -> bool:
     return user_id is not None and bool(ADMINS) and user_id == ADMINS[0]
+
+
+def _coverage_diagnostic(
+    result: CoverageResult | None,
+    diagnostics: ReaderDiagnostics | None = None,
+) -> str:
+    if diagnostics is not None and not diagnostics.ready:
+        result_ok = False
+    else:
+        result_ok = result is not None and result.ok
+
+    snapshots_by_id: dict[str, int] = {}
+    if result is not None:
+        for snapshot in result.snapshots:
+            group_id = f"{snapshot.region_slug}:{snapshot.queue}.{snapshot.subqueue}"
+            snapshots_by_id[group_id] = snapshots_by_id.get(group_id, 0) + 1
+    issues_by_group: dict[str, set[str]] = {}
+    global_issues = []
+    if result is not None:
+        for issue in result.issues:
+            if issue.group_id == "*":
+                global_issues.append(issue)
+            else:
+                issues_by_group.setdefault(issue.group_id, set()).add(issue.code)
+    reported_ids = {group.stable_id for group in manifest_groups()}
+
+    lines = [
+        f"Coverage — {REGION_NAME}",
+        f"Manifest: {MANIFEST_VERSION}",
+        f"Офіційне джерело: {SOURCE_PAGE_URL}",
+        f"Період документів: {VALID_FROM:%d.%m.%Y}–{VALID_UNTIL:%d.%m.%Y}",
+        f"Результат: {'PASS' if result_ok else 'BLOCKED'}",
+    ]
+    if diagnostics is not None:
+        lines.extend([
+            "DB-конфігурація: "
+            + ("доступна" if diagnostics.configuration_available else "відсутня"),
+            "З'єднання: " + ("встановлено" if diagnostics.connected else "недоступне"),
+            "schedule_snapshots: "
+            + ("доступна" if diagnostics.snapshot_schema_available else "недоступна"),
+            "READ ONLY транзакція: "
+            + ("працює" if diagnostics.read_only_enforced else "не підтверджена"),
+        ])
+        if diagnostics.error_code:
+            lines.append(f"Код діагностики БД: {diagnostics.error_code}")
+    if result is None:
+        lines.extend([
+            "Snapshot Coverage не виконано через недоступність Reader.",
+            "Preview/Test через Coverage: заблоковано.",
+        ])
+        return "\n".join(lines)
+    lines.extend([
+        f"Snapshot-записів: {len(result.snapshots)}",
+        f"Унікальних snapshot-груп: {len(snapshots_by_id)}",
+        f"Очікуваних Manifest-груп: {len(reported_ids)}",
+        "Групи (snapshot / офіційні підрозділи):",
+    ])
+    for group in manifest_groups():
+        group_id = group.stable_id
+        count = snapshots_by_id.get(group_id, 0)
+        group_codes = issues_by_group.get(group_id, set())
+        if count == 0:
+            status = "відсутній"
+        elif count > 1:
+            status = f"дубль ×{count}"
+        elif group_codes:
+            status = "помилка: " + ", ".join(sorted(group_codes))
+        else:
+            status = "OK"
+        lines.append(
+            f"• {group.queue}.{group.subqueue}: {status}; "
+            f"{len(group.official_subunits)} підрозділів у PDF"
+        )
+
+    for group_id, count in sorted(snapshots_by_id.items()):
+        if group_id not in reported_ids:
+            lines.append(f"• Невідома група {group_id}: snapshot ×{count}")
+    for issue in (*global_issues, *(issue for issue in result.issues if issue.group_id != "*")):
+        lines.append(f"• [{issue.code}] {issue.group_id}: {issue.message}")
+    lines.append(
+        "Preview/Test через Coverage: "
+        + ("дозволено" if result_ok else "заблоковано")
+        + ". Test додатково підпорядковується чинним delivery-запобіжникам."
+    )
+    return "\n".join(lines)
 
 
 def _region_selection_text(region_slugs: tuple[str, ...]) -> str:
@@ -124,6 +219,10 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
                 InlineKeyboardButton(text="Відновити", callback_data="autopost:resume"),
             ],
             [
+                InlineKeyboardButton(text="Autopost увімкнути", callback_data="autopost:enable"),
+                InlineKeyboardButton(text="Autopost вимкнути", callback_data="autopost:disable"),
+            ],
+            [
                 InlineKeyboardButton(text="Live увімкнути", callback_data="autopost:enable_live"),
                 InlineKeyboardButton(text="Live вимкнути", callback_data="autopost:disable_live"),
             ],
@@ -138,7 +237,9 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         mode = "LIVE" if scheduler["live_enabled"] else "PREVIEW/TEST"
         target = "не налаштовано" if not channel else str(channel["channel_id"])
         await message.answer(
-            f"Autopost\nРежим: {mode}\nКанал: {target}\nLive: {'увімкнено' if scheduler['live_enabled'] else 'вимкнено'}",
+            f"Autopost: {'увімкнено' if scheduler['enabled'] else 'вимкнено'}\n"
+            f"Режим: {mode}\nКанал: {target}\n"
+            f"Live: {'увімкнено' if scheduler['live_enabled'] else 'вимкнено'}",
             reply_markup=menu(),
         )
 
@@ -151,6 +252,7 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         history = await database.history(5)
         await message.answer(
             "Autopost status\n"
+            f"Enabled: {'yes' if scheduler['enabled'] else 'no'}\n"
             f"Live: {'enabled' if scheduler['live_enabled'] else 'disabled'}\n"
             f"Paused: {'yes' if scheduler['paused'] else 'no'}\n"
             f"Channel: {channel['channel_id'] if channel else 'not configured'}\n"
@@ -186,7 +288,12 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         if not _authorized(message.from_user.id if message.from_user else None):
             return
         ok, code, delivery = await service.test_publish()
-        if ok:
+        if ok and code == "TEST_VALIDATED_NO_SEND":
+            await message.answer(
+                "Test пройшов: реальний графік і Coverage перевірено. "
+                "Telegram-повідомлення не надсилалося."
+            )
+        elif ok and delivery is not None:
             await message.answer(
                 f"Test успішно надіслано у канал {delivery['channel_id']} "
                 f"(message_id={delivery['message_id']}).",
@@ -271,9 +378,27 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             return
         scheduler = await database.get_scheduler()
         await message.answer(
-            f"Розклад: {scheduler['cron_hint']}\n"
-            f"{'Призупинено' if scheduler['paused'] else 'Активно'}"
+            f"Scheduler: {'увімкнено' if scheduler['enabled'] else 'вимкнено'}\n"
+            f"Live: {'увімкнено' if scheduler['live_enabled'] else 'вимкнено'}\n"
+            f"Polling: {scheduler['cron_hint']}\n"
+            f"{'Призупинено' if scheduler['paused'] else 'Не призупинено'}"
         )
+
+    @router.message(Command("autopost_enable"))
+    async def enable_autopost(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await database.set_scheduler(enabled=True, live_enabled=False)
+        await message.answer(
+            "Autopost увімкнено. Live лишається окремо вимкненим, доки власник його не підтвердить."
+        )
+
+    @router.message(Command("autopost_disable"))
+    async def disable_autopost(message: Message) -> None:
+        if not _authorized(message.from_user.id if message.from_user else None):
+            return
+        await database.set_scheduler(enabled=False, live_enabled=False)
+        await message.answer("Autopost і Live вимкнено.")
 
     @router.message(Command("autopost_pause"))
     async def pause(message: Message) -> None:
@@ -299,9 +424,11 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             return
         lines = ["Історія Autopost:"]
         for row in rows[:10]:
+            channel = row["channel_id"]
+            channel_label = "не застосовується" if channel is None else channel
             lines.append(
                 f"{row['created_at']:%Y-%m-%d %H:%M} · {row['mode']} · "
-                f"{row['status']} · channel={row['channel_id']} "
+                f"{row['status']} · channel={channel_label} "
                 f"· {row['error_code'] or '-'}"
             )
         await message.answer("\n".join(lines))
@@ -316,8 +443,10 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             return
         lines = ["Історія Test:"]
         for row in rows[:20]:
+            channel = row["channel_id"]
+            channel_label = "не застосовується" if channel is None else channel
             lines.append(
-                f"{row['tested_at']:%Y-%m-%d %H:%M} · channel={row['channel_id']} "
+                f"{row['tested_at']:%Y-%m-%d %H:%M} · channel={channel_label} "
                 f"· {row['status']} · {row['error_code'] or '-'}"
             )
         await message.answer("\n".join(lines))
@@ -387,10 +516,8 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
     async def coverage(message: Message) -> None:
         if not _authorized(message.from_user.id if message.from_user else None):
             return
-        await message.answer(
-            "COVERAGE_MANIFEST_NOT_VERIFIED\n"
-            "Повний Manifest не підтверджено. Загальноукраїнська публікація заблокована."
-        )
+        diagnostics, result = await service.coverage_diagnostic()
+        await message.answer(_coverage_diagnostic(result, diagnostics))
 
     @router.message(Command("autopost_enable_live"))
     async def enable_live(message: Message) -> None:
@@ -472,7 +599,20 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         ):
             await callback.answer("Відкрийте /autopost_regions у приватному чаті.", show_alert=True)
             return
-        if action == "regions":
+        if action == "status":
+            scheduler = await database.get_scheduler()
+            channel = await database.get_channel()
+            history = await database.history(5)
+            await callback.message.answer(
+                "Autopost status\n"
+                f"Enabled: {'yes' if scheduler['enabled'] else 'no'}\n"
+                f"Live: {'enabled' if scheduler['live_enabled'] else 'disabled'}\n"
+                f"Paused: {'yes' if scheduler['paused'] else 'no'}\n"
+                f"Channel: {channel['channel_id'] if channel else 'not configured'}\n"
+                f"Recent attempts: {len(history)}",
+                reply_markup=menu(),
+            )
+        elif action == "regions":
             selected = await database.get_regions()
             region_drafts[(callback.message.chat.id, callback.from_user.id)] = set(selected)
             await callback.message.edit_text(
@@ -561,10 +701,15 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
             )
         elif action == "test":
             ok, code, delivery = await service.test_publish()
-            await callback.message.answer(
-                f"Test успішно надіслано ({delivery['channel_id']})." if ok
-                else f"Test не надіслано: {code}"
-            )
+            if ok and code == "TEST_VALIDATED_NO_SEND":
+                await callback.message.answer(
+                    "Test пройшов: реальний графік і Coverage перевірено. "
+                    "Telegram-повідомлення не надсилалося."
+                )
+            else:
+                await callback.message.answer(
+                    f"Test не надіслано: {code}"
+                )
         elif action == "channel":
             pending_channel.add(callback.message.chat.id)
             await callback.message.answer("Надішліть @username або numeric chat_id. Також можна переслати повідомлення.")
@@ -574,6 +719,15 @@ def get_router(*, service: AutopostService, database: AutopostDatabase) -> Route
         elif action == "resume":
             await database.set_scheduler(paused=False)
             await callback.message.answer("Автоматичну публікацію відновлено.")
+        elif action == "enable":
+            await database.set_scheduler(enabled=True, live_enabled=False)
+            await callback.message.answer(
+                "Autopost увімкнено. Live лишається окремо вимкненим, "
+                "доки власник його не підтвердить."
+            )
+        elif action == "disable":
+            await database.set_scheduler(enabled=False, live_enabled=False)
+            await callback.message.answer("Autopost і Live вимкнено.")
         elif action == "enable_live":
             if not _owner_authorized(callback.from_user.id):
                 await callback.answer("Доступ лише власнику.", show_alert=True)

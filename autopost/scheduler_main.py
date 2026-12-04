@@ -19,7 +19,7 @@ from autopost.reader import ReadOnlySnapshotReader
 
 async def run_once(bot: Bot, database: AutopostDatabase, reader: ReadOnlySnapshotReader) -> None:
     scheduler = await database.get_scheduler()
-    if scheduler["paused"]:
+    if not scheduler["enabled"] or scheduler["paused"]:
         return
     if not scheduler["live_enabled"]:
         return
@@ -118,31 +118,51 @@ async def main() -> None:
     config = load_autopost_config()
 
     database = AutopostDatabase(config.database_url)
-    reader = ReadOnlySnapshotReader(config.database_url)
+    reader: ReadOnlySnapshotReader | None = None
     bot = Bot(token)
     owner = f"{socket.gethostname()}:{uuid.uuid4().hex}"
-    database_open = False
+    interval = config.scheduler_interval_seconds
     try:
-        await database.open()
-        database_open = True
-        await reader.open()
-        interval = config.scheduler_interval_seconds
         while True:
-            if await database.acquire_scheduler_lease(owner, lease_seconds=max(240, interval * 2)):
-                await run_once(bot, database, reader)
+            lease_acquired = False
+            try:
+                await database.open()
+                if reader is None:
+                    reader = ReadOnlySnapshotReader(pool=database.pool)
+                await reader.open()
+                lease_acquired = await database.acquire_scheduler_lease(
+                    owner,
+                    lease_seconds=max(240, interval * 2),
+                )
+                if lease_acquired:
+                    await run_once(bot, database, reader)
+            except Exception as exc:
+                logging.getLogger(__name__).error(
+                    "Autopost scheduler cycle failed; retrying after %s seconds "
+                    "(error_type=%s)",
+                    interval,
+                    type(exc).__name__,
+                )
+            finally:
+                if lease_acquired:
+                    try:
+                        await database.release_scheduler_lease(owner)
+                    except Exception as exc:
+                        logging.getLogger(__name__).error(
+                            "Could not release Autopost scheduler lease "
+                            "(error_type=%s)",
+                            type(exc).__name__,
+                        )
             await asyncio.sleep(max(30, interval))
     finally:
         try:
-            if database_open:
-                await database.release_scheduler_lease(owner)
+            if reader is not None:
+                await reader.close()
         finally:
             try:
-                await reader.close()
+                await database.close()
             finally:
-                try:
-                    await database.close()
-                finally:
-                    await bot.session.close()
+                await bot.session.close()
 
 
 if __name__ == "__main__":

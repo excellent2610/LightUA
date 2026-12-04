@@ -261,6 +261,10 @@ class Database:
     def shadow_schema_ready(self) -> bool:
         return self._shadow_schema_ready
 
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._require_pool()
+
     async def init(self) -> None:
         if not self._database_url:
             raise RuntimeError("DATABASE_URL is not set")

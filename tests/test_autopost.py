@@ -22,7 +22,7 @@ from autopost.database import (
     SCHEMA_SQL,
 )
 from autopost.models import PostGenerationResult
-from autopost.reader import ReadOnlySnapshotReader
+from autopost.reader import ReadOnlySnapshotReader, ReaderDiagnostics
 from autopost.service import AutopostService, DELIVERY_TEST_MESSAGE
 from autopost.admin import _owner_authorized
 from aiogram.exceptions import TelegramForbiddenError
@@ -77,7 +77,7 @@ class AutopostCoreTests(unittest.TestCase):
             checked_at=datetime.now(ZoneInfo("Europe/Kyiv")),
             manifest_verified=True,
         )
-        # Verified coverage still reports duplicates even though no public manifest groups exist.
+        # Duplicate group detection remains active alongside missing-group checks.
         self.assertTrue(any(issue.code == "DUPLICATE_GROUP" for issue in result.issues))
 
     def test_invalid_json_is_blocked(self):
@@ -114,7 +114,7 @@ class AutopostCoreTests(unittest.TestCase):
             checked_at=datetime.now(ZoneInfo("Europe/Kyiv")),
             manifest_verified=True,
         )
-        self.assertFalse(result.ok)  # Empty manifest blocks before formatting.
+        self.assertFalse(result.ok)  # A single snapshot cannot satisfy the full Cherkasy manifest.
 
     def test_stale_age_is_reported_by_reader_not_generator(self):
         now = datetime.now(ZoneInfo("Europe/Kyiv"))
@@ -244,6 +244,16 @@ class _ReaderConnection:
             rows = [row for row in rows if row["region_slug"] in selected]
         return rows
 
+    async def fetchrow(self, query, *args):
+        if not self.in_transaction or not self.read_only:
+            raise AssertionError("Diagnostic SELECT must run in a read-only transaction")
+        self.query = query
+        self.commands.append(" ".join(query.split()))
+        return {
+            "snapshot_schema_available": True,
+            "read_only_enforced": True,
+        }
+
 
 class _ReaderAcquire:
     def __init__(self, connection):
@@ -260,10 +270,14 @@ class _ReaderPool:
     def __init__(self, connection):
         self.connection = connection
         self.acquire_count = 0
+        self.close_count = 0
 
     def acquire(self):
         self.acquire_count += 1
         return _ReaderAcquire(self.connection)
+
+    async def close(self):
+        self.close_count += 1
 
 
 class AutopostDatabaseIsolationTests(unittest.TestCase):
@@ -283,6 +297,14 @@ class AutopostDatabaseIsolationTests(unittest.TestCase):
         self.assertTrue(all(name.startswith("autopost_") for name in created_tables))
         self.assertTrue(all(name.startswith("autopost_") for name in written_tables))
         self.assertIn("CREATE TABLE IF NOT EXISTS autopost_test_deduplication", SCHEMA_SQL)
+        self.assertIn(
+            "ALTER TABLE autopost_test_history\n    ALTER COLUMN channel_id DROP NOT NULL",
+            SCHEMA_SQL,
+        )
+        self.assertIn(
+            "CHECK (status IN ('PREPARED','SENDING','SENT','FAILED','UNCERTAIN','VALIDATED'))",
+            SCHEMA_SQL,
+        )
         self.assertIn("UNIQUE (channel_id, content_key)", SCHEMA_SQL)
         self.assertIn("FROM autopost_test_history", SCHEMA_SQL)
         self.assertIn(DELIVERY_SMOKE_CONTENT_KEY, SCHEMA_SQL)
@@ -324,6 +346,66 @@ class AutopostDatabaseIsolationTests(unittest.TestCase):
         self.assertRegex(connection.query.lstrip(), r"^SELECT\b")
         self.assertIn("FROM schedule_snapshots", connection.query)
         self.assertNotRegex(connection.query, r"\b(INSERT|UPDATE|DELETE|ALTER|DROP)\b")
+
+    def test_shared_reader_diagnostic_checks_schema_and_read_only_without_owning_pool(self):
+        async def scenario():
+            connection = _ReaderConnection()
+            pool = _ReaderPool(connection)
+            reader = ReadOnlySnapshotReader(pool=pool)
+            diagnostics = await reader.diagnose()
+            await reader.close()
+            return diagnostics, connection, pool
+
+        diagnostics, connection, pool = asyncio.run(scenario())
+        self.assertTrue(diagnostics.ready)
+        self.assertTrue(diagnostics.configuration_available)
+        self.assertTrue(diagnostics.connected)
+        self.assertTrue(diagnostics.snapshot_schema_available)
+        self.assertTrue(diagnostics.read_only_enforced)
+        self.assertEqual(
+            connection.commands,
+            [
+                "BEGIN",
+                "SET TRANSACTION READ ONLY",
+                "SELECT to_regclass('schedule_snapshots') IS NOT NULL "
+                "AS snapshot_schema_available, "
+                "current_setting('transaction_read_only') = 'on' "
+                "AS read_only_enforced",
+                "COMMIT",
+            ],
+        )
+        self.assertEqual(pool.close_count, 0)
+
+    def test_reader_without_shared_pool_or_database_url_reports_missing_configuration(self):
+        async def scenario():
+            reader = ReadOnlySnapshotReader()
+            diagnostics = await reader.diagnose()
+            with self.assertRaisesRegex(RuntimeError, "DATABASE_URL is not configured"):
+                await reader.open()
+            return diagnostics
+
+        diagnostics = asyncio.run(scenario())
+        self.assertFalse(diagnostics.ready)
+        self.assertFalse(diagnostics.configuration_available)
+        self.assertEqual(diagnostics.error_code, "DATABASE_CONFIG_MISSING")
+
+    def test_writer_without_shared_pool_or_database_url_fails_clearly(self):
+        async def scenario():
+            database = AutopostDatabase()
+            with self.assertRaisesRegex(RuntimeError, "DATABASE_URL is not configured"):
+                await database.open()
+
+        asyncio.run(scenario())
+
+    def test_shared_writer_close_does_not_close_primary_database_pool(self):
+        async def scenario():
+            pool = _ReaderPool(_ReaderConnection())
+            database = AutopostDatabase(pool=pool)
+            await database.close()
+            return pool
+
+        pool = asyncio.run(scenario())
+        self.assertEqual(pool.close_count, 0)
 
     def test_reader_requires_region_slugs_argument(self):
         reader = ReadOnlySnapshotReader(
@@ -530,6 +612,35 @@ class AutopostRegionConfigurationTests(unittest.TestCase):
             ["cherkaska-oblast", "kyiv"],
         )
         self.assertEqual(generate.call_args.kwargs["region_slugs"], ("cherkaska-oblast",))
+
+    def test_service_coverage_diagnostic_only_checks_snapshots_after_reader_is_ready(self):
+        async def scenario(ready):
+            database = AsyncMock()
+            database.get_regions.return_value = ("cherkaska-oblast",)
+            reader = AsyncMock()
+            reader.diagnose.return_value = ReaderDiagnostics(
+                ready,
+                ready,
+                ready,
+                ready,
+                None if ready else "DATABASE_CHECK_FAILED",
+            )
+            reader.read_snapshots.return_value = ()
+            service = AutopostService(bot=AsyncMock(), reader=reader, database=database)
+            return await service.coverage_diagnostic(), reader
+
+        (diagnostics, result), reader = asyncio.run(scenario(False))
+        self.assertFalse(diagnostics.ready)
+        self.assertIsNone(result)
+        reader.read_snapshots.assert_not_awaited()
+
+        (diagnostics, result), reader = asyncio.run(scenario(True))
+        self.assertTrue(diagnostics.ready)
+        self.assertIsNotNone(result)
+        self.assertFalse(result.ok)
+        reader.read_snapshots.assert_awaited_once_with(
+            region_slugs=("cherkaska-oblast",),
+        )
 
     def test_generator_formats_only_selected_regions(self):
         checked_at = datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))
@@ -1182,24 +1293,47 @@ class AutopostUncertainRecoveryIsolationTests(unittest.TestCase):
 
 
 class AutopostTestDeliveryTests(unittest.TestCase):
-    def test_channel_permission_failure_is_recorded_as_test_failure(self):
+    def test_preview_and_test_publish_share_coverage_gate(self):
+        async def scenario():
+            bot = AsyncMock()
+            reader = AsyncMock()
+            reader.read_snapshots.return_value = ()
+            database = AsyncMock()
+            database.get_regions.return_value = ("cherkaska-oblast",)
+            database.get_channel.return_value = {"channel_id": -100123}
+            database.create_attempt.return_value = 1
+            service = AutopostService(bot=bot, reader=reader, database=database)
+
+            preview = await service.preview()
+            test_result = await service.test_publish()
+            return preview, test_result, bot, database, reader
+
+        preview, (ok, code, delivery), bot, database, reader = asyncio.run(scenario())
+        self.assertFalse(preview.ok)
+        self.assertIn(
+            "COVERAGE_MISSING_GROUPS",
+            {issue.code for issue in preview.issues},
+        )
+        self.assertFalse(ok)
+        self.assertIn("COVERAGE_MISSING_GROUPS", code)
+        self.assertIsNone(delivery)
+        self.assertEqual(reader.read_snapshots.await_count, 2)
+        bot.get_chat.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+        database.add_error.assert_awaited_once()
+
+    def test_test_publish_validates_schedule_without_channel_or_telegram(self):
         async def scenario():
             database = AsyncMock()
-            database.get_channel = AsyncMock(return_value={
-                "channel_id": -100123,
-                "title": "Closed staging",
-                "username": None,
-            })
-            database.add_error = AsyncMock()
-            database.create_attempt = AsyncMock(return_value=42)
-            database.record_test_prepared = AsyncMock()
-            database.mark_attempt_failed = AsyncMock()
+            database.record_test_validated = AsyncMock(return_value=42)
 
+            bot = AsyncMock()
             service = AutopostService(
-                bot=AsyncMock(),
+                bot=bot,
                 reader=AsyncMock(),
                 database=database,
             )
+            service.validate_channel = AsyncMock()
             checked = datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv"))
             service.preview = AsyncMock(return_value=PostGenerationResult(
                 True,
@@ -1209,20 +1343,22 @@ class AutopostTestDeliveryTests(unittest.TestCase):
                 checked,
                 "test-key",
             ))
-            service.validate_channel = AsyncMock(return_value=(
-                False,
-                "BOT_NOT_ADMIN",
-                "Bot is not administrator",
-            ))
             result = await service.test_publish()
-            return result, database
+            return result, database, bot, service
 
-        (ok, code, delivery), database = asyncio.run(scenario())
-        self.assertFalse(ok)
-        self.assertEqual(code, "BOT_NOT_ADMIN")
+        (ok, code, delivery), database, bot, service = asyncio.run(scenario())
+        self.assertTrue(ok)
+        self.assertEqual(code, "TEST_VALIDATED_NO_SEND")
         self.assertIsNone(delivery)
-        database.record_test_prepared.assert_awaited_once()
-        database.mark_attempt_failed.assert_awaited_once()
+        database.record_test_validated.assert_awaited_once_with(
+            content_key="test-key",
+            content_hash=hashlib.sha256(b"test").hexdigest(),
+            schedule_date=datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
+        )
+        database.get_channel.assert_not_awaited()
+        service.validate_channel.assert_not_awaited()
+        bot.get_chat.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
 
     def _service(self, *, status="administrator", can_post=True, get_chat_error=None, send_error=None):
         bot = AsyncMock()
@@ -1251,13 +1387,14 @@ class AutopostTestDeliveryTests(unittest.TestCase):
         database.create_attempt = AsyncMock(return_value=7)
         database.reserve_test_attempt = AsyncMock(return_value=7)
         database.record_test_prepared = AsyncMock()
+        database.record_test_validated = AsyncMock(return_value=8)
         database.mark_attempt_sending = AsyncMock(return_value=True)
         database.mark_attempt_failed = AsyncMock()
         database.mark_attempt_sent = AsyncMock()
         service = AutopostService(bot=bot, reader=AsyncMock(), database=database)
         return service, bot, database
 
-    def test_test_publish_sends_only_when_saved_channel_matches_allowlisted_username(self):
+    def test_test_publish_records_validation_without_channel_or_telegram_calls(self):
         async def scenario():
             service, bot, database = self._service()
             service.preview = AsyncMock(return_value=PostGenerationResult(
@@ -1268,41 +1405,22 @@ class AutopostTestDeliveryTests(unittest.TestCase):
                 datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
                 "test-key",
             ))
-            guard_checked = False
-
-            async def get_chat(chat_id):
-                nonlocal guard_checked
-                if chat_id == "@teesstt123":
-                    guard_checked = True
-                    return SimpleNamespace(id=-100123, type="channel")
-                return SimpleNamespace(
-                    id=-100123,
-                    type="channel",
-                    title="Closed test channel",
-                    username="closed_test",
-                )
-
-            async def send_message(**_kwargs):
-                self.assertTrue(guard_checked)
-                self.assertEqual(_kwargs["chat_id"], -100123)
-                return SimpleNamespace(message_id=88)
-
-            bot.get_chat.side_effect = get_chat
-            bot.send_message.side_effect = send_message
             result = await service.test_publish()
             return result, bot, database
 
         (ok, code, delivery), bot, database = asyncio.run(scenario())
         self.assertTrue(ok)
-        self.assertEqual(code, "TEST_SENT")
-        self.assertEqual(delivery, {"channel_id": -100123, "message_id": 88})
-        bot.get_chat.assert_any_await("@teesstt123")
-        bot.send_message.assert_awaited_once()
-        database.reserve_test_attempt.assert_awaited_once()
+        self.assertEqual(code, "TEST_VALIDATED_NO_SEND")
+        self.assertIsNone(delivery)
+        bot.get_chat.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+        database.get_channel.assert_not_awaited()
+        database.record_test_validated.assert_awaited_once()
+        database.reserve_test_attempt.assert_not_awaited()
         database.reserve_live_attempt.assert_not_awaited()
         database.live_deduplicated.assert_not_awaited()
 
-    def test_test_publish_rejects_another_channel_id_without_sending(self):
+    def test_test_publish_blocks_missing_validation_key_without_sending(self):
         async def scenario():
             service, bot, database = self._service()
             service.preview = AsyncMock(return_value=PostGenerationResult(
@@ -1311,79 +1429,19 @@ class AutopostTestDeliveryTests(unittest.TestCase):
                 9,
                 (),
                 datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
-                "test-key",
+                None,
             ))
-
-            async def get_chat(chat_id):
-                if chat_id == "@teesstt123":
-                    return SimpleNamespace(id=-100999, type="channel")
-                return SimpleNamespace(
-                    id=-100123,
-                    type="channel",
-                    title="Other test channel",
-                    username="other_test",
-                )
-
-            bot.get_chat.side_effect = get_chat
             result = await service.test_publish()
             return result, bot, database
 
         (ok, code, delivery), bot, database = asyncio.run(scenario())
         self.assertFalse(ok)
-        self.assertEqual(code, "TEST_CHANNEL_NOT_ALLOWED")
+        self.assertEqual(code, "TEST_CONTENT_KEY_MISSING")
         self.assertIsNone(delivery)
         bot.send_message.assert_not_awaited()
-        database.reserve_test_attempt.assert_awaited_once()
+        database.reserve_test_attempt.assert_not_awaited()
         database.mark_attempt_failed.assert_awaited_once()
         self.assertEqual(database.mark_attempt_failed.await_args.kwargs["status"], "FAILED")
-
-    def test_pre_send_channel_error_does_not_reserve_or_block_a_later_attempt(self):
-        async def scenario():
-            service, bot, database = self._service()
-            service.preview = AsyncMock(return_value=PostGenerationResult(
-                True,
-                "test post",
-                9,
-                (),
-                datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
-                "test-key",
-            ))
-            service.validate_channel = AsyncMock(side_effect=[
-                (False, "BOT_NOT_ADMIN", None),
-                (True, "test channel", "teesstt123"),
-            ])
-            first = await service.test_publish()
-            second = await service.test_publish()
-            return first, second, bot, database
-
-        first, second, bot, database = asyncio.run(scenario())
-        self.assertEqual(first[1], "BOT_NOT_ADMIN")
-        self.assertTrue(second[0])
-        self.assertEqual(database.reserve_test_attempt.await_count, 1)
-        self.assertEqual(bot.send_message.await_count, 1)
-
-    def test_test_send_error_is_uncertain_and_blocks_retry(self):
-        async def scenario():
-            service, bot, database = self._service(
-                send_error=RuntimeError("connection lost"),
-            )
-            service.preview = AsyncMock(return_value=PostGenerationResult(
-                True,
-                "test post",
-                9,
-                (),
-                datetime(2026, 12, 3, 12, 0, tzinfo=ZoneInfo("Europe/Kyiv")),
-                "test-key",
-            ))
-            result = await service.test_publish()
-            return result, database
-
-        (ok, code, delivery), database = asyncio.run(scenario())
-        self.assertFalse(ok)
-        self.assertEqual(code, "PUBLICATION_UNCERTAIN")
-        self.assertIsNone(delivery)
-        database.mark_attempt_failed.assert_awaited_once()
-        self.assertEqual(database.mark_attempt_failed.await_args.kwargs["status"], "UNCERTAIN")
 
     def test_delivery_smoke_test_sends_fixed_test_message_and_records_only_test_history(self):
         async def scenario():

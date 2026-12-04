@@ -6,23 +6,36 @@ LightUA.
 
 ## Поточний стан coverage
 
-Повний national Manifest **ще не підтверджено**. За замовчуванням
-`COVERAGE_MANIFEST_NOT_VERIFIED` блокує Preview повного поста, Test і Live. Це
-навмисна поведінка відповідно до STRICT-mode. Реєстр не містить вигаданих груп.
+Manifest підтверджено **лише для Черкаської області** за офіційним
+[переліком Черкасиобленерго](https://www.cherkasyoblenergo.com/static/perelik-gpv):
+12 документів для груп 1.1–6.2 з періодом дії 01.10.2026–01.04.2027. Preview і
+Test проходять той самий STRICT Coverage лише коли Черкаська область вибрана
+явно та Reader повертає всі 12 однозначних snapshot-груп. Непідтверджені
+області й загальнонаціональна публікація залишаються заблокованими. Live не
+вмикається цим Manifest і потребує окремого підтвердження та чинних запобіжників.
+
+PDF групують адреси за офіційними підрозділами, але внутрішній
+`schedule_snapshots` має лише `region_slug`, `queue` та `subqueue`, без ключа
+підрозділу чи адреси. Тому Manifest фіксує список підрозділів у кожному PDF та
+зіставляє сам документ із його чергою/підчергою; адресно-підроздільне
+зіставлення з БД не заявляється.
 
 ## Архітектура
 
-- `autopost/reader.py` — окремий пул до тієї самої PostgreSQL БД; читає snapshot-и в транзакції `READ ONLY`.
+- `autopost/reader.py` — використовує спільний asyncpg pool основного LightUA `Database`; читає snapshot-и в транзакції `READ ONLY`.
 - `autopost/manifest.py`, `coverage.py` — Manifest і STRICT validation.
 - `generator.py` — спільний генератор Preview/Test/Live.
-- `database.py` — власні таблиці з префіксом `autopost_` і міграції в тій самій PostgreSQL БД.
+- `database.py` — використовує той самий pool; записи та міграції обмежені власними таблицями з префіксом `autopost_`.
 - `admin.py` — окремий aiogram router з префіксом callback `autopost:`.
 - `scheduler_main.py` — окремий процес планувальника.
 - `service.py` — перевірка каналу і Test delivery.
 
 Autopost не запускає основні міграції LightUA. Reader виконує лише SELECT до
 `schedule_snapshots` після `SET TRANSACTION READ ONLY`; записи Autopost спрямовані
-до власних таблиць `autopost_*`.
+до власних таблиць `autopost_*`. У процесі основного бота Reader і Writer
+використовують уже створений pool основного `Database`, не створюючи додаткових
+пулів. Окремий Scheduler є іншим процесом і створює власний pool до того самого
+`DATABASE_URL`.
 
 ## Власні таблиці в спільній БД
 
@@ -75,6 +88,13 @@ fallback-ами. Максимальний вік snapshot залишається
 `ADMINS` і `target_channel_id` не задаються ENV: список адміністраторів
 визначений у `bot/config.py`, а цільовий канал зберігається в Autopost PostgreSQL.
 
+`/autopost_enable` і `/autopost_disable` керують master-перемикачем; вимкнення
+також вимикає Live. Окреме підтвердження власника керує `live_enabled`, а pause
+залишається тимчасовою зупинкою. Наразі Scheduler лише перевіряє стан із
+інтервалом `AUTOPOST_SCHEDULER_INTERVAL_SECONDS` (за замовчуванням 5 хвилин).
+`cron_hint` — інформаційний рядок, не час публікації; конфігурованого часу
+публікації в поточній реалізації немає.
+
 Reader виконує запит у PostgreSQL read-only transaction, а його код містить
 лише SELECT. Це захищає саме reader-запит на рівні транзакції. Оскільки бот і
 `AutopostDatabase` використовують один `DATABASE_URL`/роль, права PostgreSQL
@@ -92,7 +112,9 @@ python -m bot.main
 ```
 
 Autopost підключається до адміністративного router лише якщо задано
-`DATABASE_URL` і успішно відкриті обидва Autopost-пули. Окремий Scheduler не
+`DATABASE_URL`, ініціалізовано pool основного `Database` та успішно виконано
+ініціалізацію власних таблиць Autopost. Reader і Writer використовують цей
+спільний pool. Окремий Scheduler не
 запускається звичайним процесом бота; його можна запускати лише як окремий
 процес:
 
@@ -122,6 +144,8 @@ Scheduler не запускає бойову публікацію, доки Live
 - `/autopost_uncertain`
 - `/autopost_close_uncertain <attempt_id> <decision>`
 - `/autopost_schedule`
+- `/autopost_enable` — увімкнути master-перемикач; Live не вмикається
+- `/autopost_disable` — вимкнути master-перемикач і Live
 - `/autopost_pause`
 - `/autopost_resume`
 - `/autopost_history`
@@ -133,9 +157,12 @@ Scheduler не запускає бойову публікацію, доки Live
 Команди Autopost встановлюються в Telegram лише для приватного меню кожного
 адміністратора; стандартне меню користувача зберігає загальні команди й не
 містить Autopost. Owner-only команди показуються лише першому ID у `ADMINS`.
-Якщо `DATABASE_URL` відсутній або Autopost router не вдалося ініціалізувати,
-адміністраторські handlers не
-реєструються; причина записується в логах, а Autopost-команди прибираються з
+Якщо `DATABASE_URL` відсутній або основний PostgreSQL pool недоступний, Autopost
+router не реєструється; причина фіксується без виведення DSN. Команда
+`/autopost_coverage` показує безпечний стан конфігурації, з'єднання,
+snapshot-схеми та перевірки `READ ONLY` разом із Coverage-групами. Якщо Reader
+недоступний, групи не оголошуються перевіреними. У цьому разі
+адміністраторські handlers не реєструються, а Autopost-команди прибираються з
 адміністраторського меню до успішної ініціалізації.
 
 ## Канал
@@ -145,17 +172,15 @@ Scheduler не запускає бойову публікацію, доки Live
 `getChat`/`getChatMember`, перевіряє channel/supergroup, статус бота й право
 `can_post_messages`. Неуспішна перевірка зберігає попередній канал.
 
-`/autopost_test` надсилає лише якщо збережений channel ID збігається з ID,
-отриманим для `@teesstt123` безпосередньо перед відправленням. Інший збережений
-канал блокується; поведінка Live-каналу не змінюється. Owner-only
-`/autopost_delivery_test` має ту саму перевірку адресата.
+`/autopost_test` — validation-only: перевіряє фактичні snapshots через Coverage
+і Generator та не звертається до Telegram API. Owner-only
+`/autopost_delivery_test` є окремою дією з надсиланням фіксованого технічного
+повідомлення; вона дозволена лише якщо збережений channel ID збігається з ID,
+отриманим для `@teesstt123` перед відправленням.
 
-`/autopost_test` атомарно резервує `(channel_id, content_key)` в окремій
-`autopost_test_deduplication`; конкурентний чи повторний запит блокується для
-станів `SENDING`, `SENT` і `UNCERTAIN`. Передумовна помилка до send не резервує
-ключ; після початку виклику Telegram будь-яка помилка лишає його `UNCERTAIN`.
-Під час міграції блокувальні записи відновлюються з наявних Test history та
-publication attempts. Live deduplication не використовується і не змінюється.
+Успішний `/autopost_test` зберігається зі статусом `VALIDATED` у власній Test
+history, але не резервує канал/content key і не створює повідомлення в Telegram.
+Delivery smoke test має окрему deduplication-запис і не читає графіки.
 
 ## Регіони публікації
 
@@ -167,14 +192,15 @@ publication attempts. Live deduplication не використовується �
 
 Reader фільтрує `schedule_snapshots` точними slug у своїй `READ ONLY` транзакції.
 Preview, Test та Scheduler використовують той самий збережений список; Coverage
-перевіряється лише для вибраних регіонів і не вважається успішним без
-підтвердженого Manifest. Поки Manifest не підтверджено, Preview/Test/Live
-залишаються заблокованими незалежно від конфігурації регіонів.
+перевіряється лише для вибраних регіонів та їхніх підтверджених Manifest-груп.
+`/autopost_coverage` показує період джерела, очікувані групи, snapshot status,
+невідомі/дубльовані/відсутні групи та всі блокувальні причини. Не вибирайте
+непідтверджені області разом із Черкаською: Coverage безпечно заблокує запит.
 
 ## Preview, Test і Live
 
-Три режими використовують один generator. Preview нічого не надсилає. Test
-створює окрему test history. Live має власну history, deduplication, prepared/
+Preview і validation-only Test використовують один generator та нічого не
+надсилають. Test створює окремий `VALIDATED` history запис. Live має власну history, deduplication, prepared/
 sending/sent/failed/uncertain attempt state та database lease.
 
 Telegram не гарантує ідемпотентність sendMessage. Якщо після початку надсилання
@@ -183,6 +209,12 @@ Telegram не гарантує ідемпотентність sendMessage. Як�
 
 ## Recovery і backup
 
+- Scheduler захоплює lease одним атомарним conditional upsert; одночасні
+  процеси не можуть обидва отримати той самий активний lease. Після помилки
+  циклу (зокрема тимчасової недоступності БД) помилка фіксується без DSN, а
+  Scheduler повторює спробу на наступному polling interval.
+- Master `enabled`, `paused` і власницький `live_enabled` мають бути в дозволеному
+  стані перед Live pipeline; вимкнення Autopost також очищує Live-прапорець.
 - Перезапуск Scheduler отримує новий lease і може продовжити без Live дублювання.
 - Дедупlication запобігає повтору стабільного `content_key`.
 - Backup Autopost-таблиць зі спільної БД: `pg_dump --format=custom --table='autopost_*' "$DATABASE_URL"`.
@@ -195,13 +227,13 @@ Telegram не гарантує ідемпотентність sendMessage. Як�
 для `content_key` у таблиці `autopost_deduplication`. Другий process або restart
 не отримує право повторно надсилати той самий ключ.
 
-Для `/autopost_test` діє окрема унікальність `(channel_id, content_key)` у
-`autopost_test_deduplication`. Міграція відновлює попередні `SENDING`, `SENT`
-і `UNCERTAIN` ключі з Test history/attempts; `FAILED` може бути зарезервований
-повторно лише після помилки до фактичного виклику Telegram. Будь-яка помилка
-після початку send лишається блокувальним `UNCERTAIN`.
+`/autopost_test` validation-only не створює deduplication reservation.
+`autopost_test_deduplication` залишається для окремих delivery smoke test і
+історичних Test send attempts; міграція відновлює блокувальні `SENDING`, `SENT`
+та `UNCERTAIN` записи. Невизначений результат після фактичного send автоматично
+не повторюється.
 
-Стани attempt: `PREPARED`, `SENDING`, `SENT`, `UNCERTAIN`, `FAILED`.
+Стани attempt: `PREPARED`, `VALIDATED`, `SENDING`, `SENT`, `UNCERTAIN`, `FAILED`.
 Telegram не має ідемпотентного send API, тому невизначений після send результат
 не автоматично повторюється.
 
@@ -269,7 +301,6 @@ Naive datetime блокується. Дедупlication content key не вкл�
 
 ## Що потрібно до повного Live
 
-Підтвердити повний Manifest усіх необхідних адміністративних одиниць, операторів,
-черг і підчерг. Для кожної групи зафіксувати джерело підтвердження й catalog
-version. Потім змінити `COVERAGE_MANIFEST_VERIFIED` у коді через перевірене
-поповнення Manifest. Не робіть цього лише на підставі кількості parser profiles.
+Підтвердити офіційні джерела, групи та mapping для решти областей; додати ці
+регіональні каталоги окремо. Кількості parser profiles недостатньо для такого
+підтвердження.

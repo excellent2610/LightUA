@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS autopost_publication_attempts (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE autopost_publication_attempts
+    DROP CONSTRAINT IF EXISTS autopost_publication_attempts_status_check;
+ALTER TABLE autopost_publication_attempts
+    ADD CONSTRAINT autopost_publication_attempts_status_check
+    CHECK (status IN ('PREPARED','SENDING','SENT','FAILED','UNCERTAIN','VALIDATED'));
 CREATE INDEX IF NOT EXISTS autopost_attempt_status_idx
     ON autopost_publication_attempts(status, created_at DESC);
 
@@ -89,6 +94,8 @@ CREATE TABLE IF NOT EXISTS autopost_test_history (
     detail TEXT,
     tested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE autopost_test_history
+    ALTER COLUMN channel_id DROP NOT NULL;
 ALTER TABLE autopost_test_history
     ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PREPARED';
 ALTER TABLE autopost_test_history
@@ -251,20 +258,40 @@ SCHEMA_SQL = SCHEMA_SQL.replace("updated_at TIMESTAMPTZ NOT NOT NULL", "updated_
 
 
 class AutopostDatabase:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self,
+        database_url: str | None = None,
+        *,
+        pool: asyncpg.Pool | None = None,
+    ) -> None:
         self.database_url = database_url
-        self._pool: asyncpg.Pool | None = None
+        self._pool = pool
+        self._owns_pool = pool is None
+        self._schema_initialized = False
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        if self._pool is None:
+            raise RuntimeError("Autopost database pool is not initialized. Call open() first.")
+        return self._pool
 
     async def open(self) -> None:
         if self._pool is None:
+            if not self.database_url:
+                raise RuntimeError(
+                    "DATABASE_URL is not configured and no shared PostgreSQL pool was provided"
+                )
             self._pool = await asyncpg.create_pool(self.database_url, min_size=1, max_size=5)
+        if not self._schema_initialized:
             async with self._pool.acquire() as connection:
                 await connection.execute(SCHEMA_SQL)
+            self._schema_initialized = True
 
     async def close(self) -> None:
-        if self._pool is not None:
+        if self._pool is not None and self._owns_pool:
             await self._pool.close()
             self._pool = None
+            self._schema_initialized = False
 
     async def get_setting(self, key: str, default: Any = None) -> Any:
         assert self._pool is not None
@@ -412,6 +439,40 @@ class AutopostDatabase:
                     content_key,
                     schedule_date.date() if isinstance(schedule_date, datetime) else schedule_date,
                     content_hash,
+                )
+        return int(attempt_id)
+
+    async def record_test_validated(
+        self,
+        *,
+        content_key: str,
+        content_hash: str,
+        schedule_date: datetime | None,
+    ) -> int:
+        """Record a successful validation-only Test without reserving or sending."""
+        assert self._pool is not None
+        async with self._pool.acquire() as connection:
+            async with connection.transaction():
+                attempt_id = await connection.fetchval(
+                    """
+                    INSERT INTO autopost_publication_attempts
+                        (mode,status,content_key,schedule_date,content_hash)
+                    VALUES ('TEST','VALIDATED',$1,$2,$3)
+                    RETURNING id
+                    """,
+                    content_key,
+                    schedule_date.date() if isinstance(schedule_date, datetime) else schedule_date,
+                    content_hash,
+                )
+                await connection.execute(
+                    """
+                    INSERT INTO autopost_test_history
+                        (attempt_id,channel_id,message_id,content_key,result,status,error_code,detail)
+                    VALUES ($1,NULL,NULL,$2,'VALIDATED','VALIDATED',NULL,
+                            'Coverage passed; no Telegram message sent')
+                    """,
+                    int(attempt_id),
+                    content_key,
                 )
         return int(attempt_id)
 
@@ -887,27 +948,23 @@ class AutopostDatabase:
     async def acquire_scheduler_lease(self, owner: str, lease_seconds: int = 240) -> bool:
         assert self._pool is not None
         async with self._pool.acquire() as connection:
-            async with connection.transaction():
-                row = await connection.fetchrow(
-                    "SELECT owner, lease_until FROM autopost_scheduler_leases WHERE id=1"
-                )
-                if row is not None and row["lease_until"] is not None:
-                    from datetime import datetime, timezone
-                    if row["lease_until"] > datetime.now(timezone.utc) and row["owner"] != owner:
-                        return False
-                await connection.execute(
-                    """
-                    INSERT INTO autopost_scheduler_leases(id,owner,lease_until,updated_at)
-                    VALUES (1,$1,NOW()+($2 * INTERVAL '1 second'),NOW())
-                    ON CONFLICT (id) DO UPDATE SET
-                        owner=EXCLUDED.owner,
-                        lease_until=EXCLUDED.lease_until,
-                        updated_at=NOW()
-                    """,
-                    owner,
-                    lease_seconds,
-                )
-        return True
+            lease_id = await connection.fetchval(
+                """
+                INSERT INTO autopost_scheduler_leases(id,owner,lease_until,updated_at)
+                VALUES (1,$1,NOW()+($2 * INTERVAL '1 second'),NOW())
+                ON CONFLICT (id) DO UPDATE SET
+                    owner=EXCLUDED.owner,
+                    lease_until=EXCLUDED.lease_until,
+                    updated_at=NOW()
+                WHERE autopost_scheduler_leases.lease_until IS NULL
+                   OR autopost_scheduler_leases.lease_until <= NOW()
+                   OR autopost_scheduler_leases.owner = EXCLUDED.owner
+                RETURNING id
+                """,
+                owner,
+                lease_seconds,
+            )
+        return lease_id is not None
 
     async def release_scheduler_lease(self, owner: str) -> None:
         assert self._pool is not None

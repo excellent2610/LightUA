@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 import asyncpg
@@ -10,19 +11,80 @@ from autopost.models import ScheduleInterval, ScheduleSnapshot
 from autopost.regions import REGIONS, normalize_region_slugs
 
 
+@dataclass(frozen=True, slots=True)
+class ReaderDiagnostics:
+    configuration_available: bool
+    connected: bool
+    snapshot_schema_available: bool
+    read_only_enforced: bool
+    error_code: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return (
+            self.configuration_available
+            and self.connected
+            and self.snapshot_schema_available
+            and self.read_only_enforced
+        )
+
+
 class ReadOnlySnapshotReader:
-    def __init__(self, database_url: str, *, pool: asyncpg.Pool | None = None) -> None:
+    def __init__(
+        self,
+        database_url: str | None = None,
+        *,
+        pool: asyncpg.Pool | None = None,
+    ) -> None:
         self.database_url = database_url
         self._pool = pool
+        self._owns_pool = pool is None
 
     async def open(self) -> None:
         if self._pool is None:
+            if not self.database_url:
+                raise RuntimeError(
+                    "DATABASE_URL is not configured and no shared PostgreSQL pool was provided"
+                )
             self._pool = await asyncpg.create_pool(self.database_url, min_size=1, max_size=3)
 
     async def close(self) -> None:
-        if self._pool is not None:
+        if self._pool is not None and self._owns_pool:
             await self._pool.close()
             self._pool = None
+
+    async def diagnose(self) -> ReaderDiagnostics:
+        if self._pool is None and not self.database_url:
+            return ReaderDiagnostics(False, False, False, False, "DATABASE_CONFIG_MISSING")
+        try:
+            if self._pool is None:
+                await self.open()
+            assert self._pool is not None
+            async with self._pool.acquire() as connection:
+                async with connection.transaction():
+                    await connection.execute("SET TRANSACTION READ ONLY")
+                    row = await connection.fetchrow(
+                        """
+                        SELECT to_regclass('schedule_snapshots') IS NOT NULL
+                                   AS snapshot_schema_available,
+                               current_setting('transaction_read_only') = 'on'
+                                   AS read_only_enforced
+                        """
+                    )
+            return ReaderDiagnostics(
+                True,
+                True,
+                bool(row["snapshot_schema_available"]),
+                bool(row["read_only_enforced"]),
+            )
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            OSError,
+            TimeoutError,
+            ValueError,
+        ):
+            return ReaderDiagnostics(True, False, False, False, "DATABASE_CHECK_FAILED")
 
     async def read_snapshots(
         self,
